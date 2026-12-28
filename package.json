@@ -1,0 +1,25 @@
+{
+  "name": "opencode-guardrails",
+  "version": "0.1.0",
+  "description": "Fail-closed guardrails plugin for OpenCode V2",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./src/plugin.mjs",
+    "./plugin": "./src/plugin.mjs"
+  },
+  "files": [
+    "index.ts",
+    "src",
+    "schema",
+    "examples",
+    "templates"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "smoke": "node scripts/smoke.mjs"
+  }
+}

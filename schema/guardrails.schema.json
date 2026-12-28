@@ -1,0 +1,297 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "opencode-guardrails configuration",
+  "description": "Editor assistance for .opencode/guardrails.json. The runtime validator is authoritative.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional editor schema reference; ignored by the runtime."
+    },
+    "extends": {
+      "enum": ["npm-basic"],
+      "description": "Built-in preset merged with this file. Objects merge recursively; arrays replace."
+    },
+    "version": {
+      "const": 1
+    },
+    "sessions": {
+      "$ref": "#/$defs/sessions"
+    },
+    "shell": {
+      "$ref": "#/$defs/shell"
+    },
+    "commands": {
+      "$ref": "#/$defs/commands"
+    },
+    "privacy": {
+      "$ref": "#/$defs/privacy"
+    },
+    "models": {
+      "$ref": "#/$defs/models"
+    }
+  },
+  "$defs": {
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1
+    },
+    "command": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/nonEmptyString"
+      }
+    },
+    "sessions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "maxContinuations": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5,
+          "default": 1
+        }
+      }
+    },
+    "shell": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "requireAbsoluteWorkdir": {
+          "type": "boolean",
+          "default": true
+        },
+        "confineToRoot": {
+          "type": "boolean",
+          "default": true
+        },
+        "allowRegisteredWorktrees": {
+          "type": "boolean",
+          "default": true
+        },
+        "worktreeDir": {
+          "type": "string",
+          "minLength": 1,
+          "default": ".worktrees",
+          "description": "Relative directory for registered linked worktrees; no absolute paths or '..' segments."
+        },
+        "forbid": {
+          "type": "array",
+          "items": {
+            "enum": ["substitution", "compound", "eval", "git-stash"]
+          },
+          "default": ["substitution", "compound", "eval", "git-stash"]
+        }
+      }
+    },
+    "commands": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "packageDir": {
+          "type": "string",
+          "minLength": 1,
+          "default": "."
+        },
+        "allowedManagers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/command"
+          },
+          "default": []
+        },
+        "forbiddenManagers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          },
+          "default": []
+        },
+        "allowedScripts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          },
+          "default": []
+        },
+        "runner": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "commands": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/command"
+                  },
+                  "default": []
+                },
+                "packageDirs": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/nonEmptyString"
+                  },
+                  "default": []
+                },
+                "wrappedScripts": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/nonEmptyString"
+                  },
+                  "default": []
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "privacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "blockedPathComponents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          },
+          "default": []
+        },
+        "blockedFilePatterns": {
+          "type": "array",
+          "description": "Simple glob patterns: *, **, ?, character classes and backslash escapes.",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          },
+          "default": []
+        },
+        "broadSearchFromRoot": {
+          "type": "boolean",
+          "default": true
+        },
+        "localHttp": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true
+            },
+            "allowedOrigins": {
+              "type": "array",
+              "description": "HTTP(S) origins without credentials, path, query, or fragment.",
+              "items": {
+                "type": "string",
+                "format": "uri",
+                "pattern": "^https?://[^/?#]+/?$",
+                "minLength": 1
+              },
+              "default": []
+            }
+          }
+        },
+        "secrets": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true
+            },
+            "protectedFiles": {
+              "type": "array",
+              "description": "Simple glob patterns: *, **, ?, character classes and backslash escapes.",
+              "items": {
+                "$ref": "#/$defs/nonEmptyString"
+              },
+              "default": []
+            },
+            "tokenPatterns": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
+        "promptLeak": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        }
+      }
+    },
+    "models": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "bindings": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["match", "allowedModels", "baseUrl"],
+            "properties": {
+              "match": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Case-insensitive substring matched against agent and model fields."
+              },
+              "allowedModels": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/nonEmptyString"
+                },
+                "description": "Exact model identifiers permitted for this binding."
+              },
+              "baseUrl": {
+                "type": "string",
+                "format": "uri",
+                "pattern": "^https?://",
+                "minLength": 1,
+                "description": "Exact HTTP(S) base URL for the provider endpoint configured by the user."
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
