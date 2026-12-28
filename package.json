@@ -15,8 +15,7 @@
     "index.ts",
     "src",
     "schema",
-    "examples",
-    "templates"
+    "examples"
   ],
   "scripts": {
     "test": "node --test",

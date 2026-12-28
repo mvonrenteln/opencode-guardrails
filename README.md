@@ -301,17 +301,6 @@ It runs OpenCode 2.5.1 with a fake provider against synthetic temporary projects
 
 CI is defined in `.github/workflows/ci.yml`: on pushes to `main` and pull requests it runs Node 24 and `npm test`.
 
-## Optional process templates
-
-The `templates/` directory contains optional process and prompt templates. They are **not** loaded automatically by OpenCode or by this plugin, and they are not required for runtime behavior. Copy them into your own process documentation and replace the `<placeholder>` values with project-specific details:
-
-- `templates/README.md` – overview and usage notes for the templates.
-- `templates/coordinator.md` – generic coordinator agent prompt.
-- `templates/reviewer.md` – generic reviewer agent prompt.
-- `templates/coordinator-workflow.md` – short dispatch, review, acceptance, flake-register, and retrospective process.
-- `templates/flake-register.md` – template for tracking flaky tests and commands.
-- `templates/retro.md` – template for a post-plan retrospective.
-
 ## Boundaries and responsibility
 
 - **Not a sandbox or permission boundary.** Guardrails inspect tool-call inputs, configuration and selected package manifest script definitions. They do not isolate processes, filesystems, or networks, and they do not replace OS permissions, containerization, backups, or human review.
