@@ -740,6 +740,89 @@ test("curl and wget option parsing blocks local targets through -O, -r and --", 
   assert.equal(checkPrivacy("shell", { command: "wget -O out.bin https://example.org/a" }, root), undefined);
 });
 
+test("wget -i and --input-file operands are validated as local HTTP targets", () => {
+  rejects("shell", { command: "wget -i http://localhost:8000/x" }, root, PRIVACY_RULES.localHttp);
+  rejects("shell", { command: "wget --input-file http://127.0.0.1:9999/y" }, root, PRIVACY_RULES.localHttp);
+  rejects("shell", { command: "wget --input-file=http://[::1]:8080/z" }, root, PRIVACY_RULES.localHttp);
+  assert.equal(checkPrivacy("shell", { command: "wget -i urls.txt https://example.com/file" }, root), undefined);
+  assert.equal(checkPrivacy("shell", { command: "wget --input-file=urls.txt https://example.org/a" }, root), undefined);
+  const allowed = makeConfig({ localHttp: { allowedOrigins: ["http://localhost:8000"] } });
+  assert.equal(checkPrivacy("shell", { command: "wget -i http://localhost:8000/x" }, root, allowed), undefined);
+  rejects("shell", { command: "wget --input-file=http://127.0.0.1:9999/y" }, root, PRIVACY_RULES.localHttp, allowed);
+});
+
+test("wget -i attached operand is validated including query equals signs", () => {
+  rejects("shell", { command: "wget -ihttp://localhost:8000/x" }, root, PRIVACY_RULES.localHttp);
+  rejects("shell", { command: "wget -ihttp://127.0.0.1:9999/y?a=b" }, root, PRIVACY_RULES.localHttp);
+  assert.equal(checkPrivacy("shell", { command: "wget -iurls.txt https://example.com/file" }, root), undefined);
+  const allowed = makeConfig({ localHttp: { allowedOrigins: ["http://localhost:8000"] } });
+  assert.equal(checkPrivacy("shell", { command: "wget -ihttp://localhost:8000/x?a=b" }, root, allowed), undefined);
+  rejects("shell", { command: "wget -ihttp://127.0.0.1:9999/y?a=b" }, root, PRIVACY_RULES.localHttp, allowed);
+});
+
+test("wget short option groups screen -i after preceding flags and end at value options", () => {
+  rejects("shell", { command: "wget -qihttp://localhost:8000/x" }, root, PRIVACY_RULES.localHttp);
+  rejects("shell", { command: "wget -qi http://[::1]:8080/z" }, root, PRIVACY_RULES.localHttp);
+  assert.equal(checkPrivacy("shell", { command: "wget -qihttps://example.com/file" }, root), undefined);
+  assert.equal(checkPrivacy("shell", { command: "wget -q urls.txt https://example.org/a" }, root), undefined);
+  // The group ends at a real value-taking option: the remainder is its operand, not further options.
+  assert.equal(checkPrivacy("shell", { command: "wget -O-ihttp://localhost:8000/x" }, root), undefined);
+});
+
+test("wget -H and -x are pure flags per wget --help and do not swallow following input", () => {
+  rejects("shell", { command: "wget -H http://localhost:8000/api" }, root, PRIVACY_RULES.localHttp);
+  rejects("shell", { command: "wget -x http://127.0.0.1:9999/x" }, root, PRIVACY_RULES.localHttp);
+  rejects("shell", { command: "wget -Hx http://[::1]:8080/z" }, root, PRIVACY_RULES.localHttp);
+  assert.equal(checkPrivacy("shell", { command: "wget -H https://example.org/" }, root), undefined);
+  assert.equal(checkPrivacy("shell", { command: "wget -x https://example.org/file" }, root), undefined);
+  const allowed = makeConfig({ localHttp: { allowedOrigins: ["http://localhost:8000"] } });
+  assert.equal(checkPrivacy("shell", { command: "wget -H http://localhost:8000/api" }, root, allowed), undefined);
+  rejects("shell", { command: "wget -x http://127.0.0.1:9999/x" }, root, PRIVACY_RULES.localHttp, allowed);
+  // --header remains value-taking and consumes its operand.
+  rejects("shell", { command: 'wget --header "X-Test: 1" http://localhost:8000/api' }, root, PRIVACY_RULES.localHttp);
+  assert.equal(checkPrivacy("shell", { command: 'wget --header "Host: example.com" https://example.org/a' }, root), undefined);
+});
+
+test("wget short options with mandatory operands consume exactly one operand", () => {
+  // Per LC_ALL=C wget --help (GNU Wget 1.21.4) each of these takes a mandatory
+  // argument; the operand is consumed, and a protected URL after it stays a
+  // positional target that must be recognized.
+  for (const option of ["-a", "-B", "-Q", "-l", "-I", "-X"]) {
+    rejects("shell", { command: `wget ${option} value http://localhost:8000/x` }, root, PRIVACY_RULES.localHttp);
+  }
+});
+
+test("wget -B and --base operands are validated as local HTTP targets", () => {
+  // The base URL is the origin for resolving relative links from -i input files,
+  // so it must obey the same local HTTP policy.
+  rejects("shell", { command: "wget -i urls.txt -B http://localhost:8000/" }, root, PRIVACY_RULES.localHttp);
+  rejects("shell", { command: "wget --base http://127.0.0.1:9999/ -i urls.txt https://example.com/x" }, root, PRIVACY_RULES.localHttp);
+  rejects("shell", { command: "wget --base=http://[::1]:8080/" }, root, PRIVACY_RULES.localHttp);
+  rejects("shell", { command: "wget -qBhttp://localhost:8000/" }, root, PRIVACY_RULES.localHttp);
+  assert.equal(checkPrivacy("shell", { command: "wget -i urls.txt -B https://example.org/base/ https://example.com/x" }, root), undefined);
+  const allowed = makeConfig({ localHttp: { allowedOrigins: ["http://localhost:8000"] } });
+  assert.equal(checkPrivacy("shell", { command: "wget -i urls.txt -B http://localhost:8000/" }, root, allowed), undefined);
+  rejects("shell", { command: "wget --base=http://127.0.0.1:9999/ -i urls.txt https://example.com/x" }, root, PRIVACY_RULES.localHttp, allowed);
+});
+
+test("wget combined short groups end at operand-taking options such as -a", () => {
+  // In "-qaO" the 'a' takes the remainder "O" of the token as its log file; O is
+  // not an option here. A following protected URL stays a positional target and
+  // must be recognized instead of being swallowed by a misread -O.
+  rejects("shell", { command: "wget -qaO out.bin http://localhost:8000/x" }, root, PRIVACY_RULES.localHttp);
+  rejects("shell", { command: "wget -qaO http://127.0.0.1:9999/y" }, root, PRIVACY_RULES.localHttp);
+  assert.equal(checkPrivacy("shell", { command: "wget -qaO out.bin https://example.com/file" }, root), undefined);
+});
+
+test("wget operand-taking options do not overblock their own operands", () => {
+  // The operand of a non-URL option is a local file or number, never fetched;
+  // only positional URLs and URL-policy operands (-i, -B) are screened.
+  assert.equal(checkPrivacy("shell", { command: "wget -a log.txt https://example.com/file" }, root), undefined);
+  assert.equal(checkPrivacy("shell", { command: "wget -qa http://localhost:8000/x" }, root), undefined);
+  assert.equal(checkPrivacy("shell", { command: "wget -Q10M https://example.org/a" }, root), undefined);
+  rejects("shell", { command: "wget -Q10M http://localhost:8000/x" }, root, PRIVACY_RULES.localHttp);
+});
+
 test("cd options and env -C track the effective segment cwd", () => {
   rejects("shell", { command: "cd -- src && cat alias/private.txt", workdir: root }, root, PRIVACY_RULES.sensitivePath);
   rejects("shell", { command: "cd -P src && cat alias/private.txt", workdir: root }, root, PRIVACY_RULES.sensitivePath);
@@ -747,6 +830,20 @@ test("cd options and env -C track the effective segment cwd", () => {
   rejects("shell", { command: "env -C src cat alias/private.txt", workdir: root }, root, PRIVACY_RULES.sensitivePath);
   rejects("shell", { command: "env --chdir=src cat alias/private.txt", workdir: root }, root, PRIVACY_RULES.sensitivePath);
   rejects("shell", { command: "env -C src cat alias/private.txt > /dev/null", workdir: root }, root, PRIVACY_RULES.sensitivePath);
+});
+
+test("env -C given multiple times resolves each value against the env entry cwd", () => {
+  assert.equal(checkPrivacy("shell", { command: "env -C src -C . cat alias/private.txt", workdir: root }, root), undefined);
+  rejects("shell", { command: "env -C src -C cx cat sample-item/synthetic.mp4", workdir: root }, root, PRIVACY_RULES.sensitivePath);
+  assert.equal(checkPrivacy("shell", { command: "env --chdir=src --chdir=. cat alias/private.txt", workdir: root }, root), undefined);
+  rejects("shell", { command: "env -C src --chdir=cx cat sample-item/synthetic.mp4", workdir: root }, root, PRIVACY_RULES.sensitivePath);
+  rejects("shell", { command: "env -C src env -C . cat alias/private.txt", workdir: root }, root, PRIVACY_RULES.sensitivePath);
+});
+
+test("env -C attached operand resolves against the env entry cwd in mixed repetitions", () => {
+  rejects("shell", { command: "env -Csrc cat alias/private.txt", workdir: root }, root, PRIVACY_RULES.sensitivePath);
+  rejects("shell", { command: "env --chdir=src -Ccx cat sample-item/synthetic.mp4", workdir: root }, root, PRIVACY_RULES.sensitivePath);
+  assert.equal(checkPrivacy("shell", { command: "env -Csrc -C. cat alias/private.txt", workdir: root }, root), undefined);
 });
 
 test("quoted symlink paths with spaces resolve to sensitive targets and redirects", () => {

@@ -488,6 +488,19 @@ describe("structured parsing and composed commands", () => {
     allows("rg 'task-gate' parcel");
     denies("echo 'unterminated", "SHELL_SYNTAX_INVALID");
   });
+
+  test("env -C given multiple times resolves each value against the env entry cwd", () => {
+    allows("env -C parcel -C src ls");
+    denies("env -C parcel -C escape ls", "SHELL_WORKDIR_OUTSIDE_ROOT");
+    allows("env --chdir=parcel --chdir=src ls");
+  });
+
+  test("env -C attached operand resolves against the env entry cwd in mixed repetitions", () => {
+    allows("env -Cparcel ls");
+    denies("env -Cescape ls", "SHELL_WORKDIR_OUTSIDE_ROOT");
+    denies("env --chdir=parcel -C../outside ls", "SHELL_WORKDIR_OUTSIDE_ROOT");
+    allows("env -Cparcel -Csrc ls");
+  });
 });
 
 describe("npm-basic configuration", () => {
