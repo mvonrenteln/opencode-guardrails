@@ -849,11 +849,28 @@ function shellPathCandidate(token) {
 
 const URL_VALUE_OPTIONS = new Set(["--url", "--proxy", "--referer"]);
 
-// wget options whose operand can trigger network access: -i/--input-file may be
-// an external URL, and -B/--base is the origin for resolving relative links from
-// input files. Both operands must be screened with the local HTTP policy even
-// though they are consumed as option values.
+// wget options whose operand can trigger network access: -B/--base is always a
+// base URI (the origin for resolving relative links from input files), while
+// -i/--input-file may be an external URL but defaults to a local file. Both
+// operands must be screened with the local HTTP policy even though they are
+// consumed as option values.
 const WGET_URL_VALUE_OPTIONS = new Set(["-i", "--input-file", "-B", "--base"]);
+
+// The operand of -i/--input-file is a local file unless it carries an explicit
+// URL scheme or protocol-relative form; bare words such as "urls.local" are
+// filenames, not hosts, and must not be screened by the local HTTP policy.
+function isWgetInputFileUrl(value) {
+  if (typeof value !== "string") return false;
+  const candidate = value.trim();
+  if (candidate.startsWith("//")) return true;
+  return /^(?:https?|wss?):\/\//i.test(candidate);
+}
+
+function screenWgetUrlOperand(option, operand, policy) {
+  if (!WGET_URL_VALUE_OPTIONS.has(option)) return;
+  if ((option === "-i" || option === "--input-file") && !isWgetInputFileUrl(operand)) return;
+  if (isBlockedLocalHttpTarget(operand, policy)) fail(PRIVACY_RULES.localHttp);
+}
 
 const CURL_VALUE_OPTIONS = new Set([
   "-o",
@@ -970,12 +987,12 @@ function checkWgetShortGroup(argument, args, index, policy) {
     if (!WGET_VALUE_OPTIONS.has(shortName)) continue;
     const attached = argument.slice(offset + 1);
     if (attached.length > 0) {
-      if (WGET_URL_VALUE_OPTIONS.has(shortName) && isBlockedLocalHttpTarget(attached, policy)) fail(PRIVACY_RULES.localHttp);
+      screenWgetUrlOperand(shortName, attached, policy);
       return index;
     }
     if (index + 1 < args.length) {
       index += 1;
-      if (WGET_URL_VALUE_OPTIONS.has(shortName) && isBlockedLocalHttpTarget(args[index], policy)) fail(PRIVACY_RULES.localHttp);
+      screenWgetUrlOperand(shortName, args[index], policy);
     }
     return index;
   }
@@ -1018,9 +1035,10 @@ function checkHttpCommand(command, args, policy) {
     const equals = argument.indexOf("=");
     if (equals !== -1) {
       const name = argument.slice(0, equals);
-      const urlOperand = URL_VALUE_OPTIONS.has(name) || (command === "wget" && WGET_URL_VALUE_OPTIONS.has(name));
-      if (urlOperand && isBlockedLocalHttpTarget(argument.slice(equals + 1), policy)) {
-        fail(PRIVACY_RULES.localHttp);
+      if (URL_VALUE_OPTIONS.has(name)) {
+        if (isBlockedLocalHttpTarget(argument.slice(equals + 1), policy)) fail(PRIVACY_RULES.localHttp);
+      } else if (command === "wget") {
+        screenWgetUrlOperand(name, argument.slice(equals + 1), policy);
       }
       continue;
     }
@@ -1035,9 +1053,7 @@ function checkHttpCommand(command, args, policy) {
       if (valueOptions.has(argument)) {
         if (index + 1 < args.length) {
           index += 1;
-          if (command === "wget" && WGET_URL_VALUE_OPTIONS.has(argument) && isBlockedLocalHttpTarget(args[index], policy)) {
-            fail(PRIVACY_RULES.localHttp);
-          }
+          if (command === "wget") screenWgetUrlOperand(argument, args[index], policy);
         }
         continue;
       }

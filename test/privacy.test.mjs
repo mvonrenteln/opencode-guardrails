@@ -751,6 +751,23 @@ test("wget -i and --input-file operands are validated as local HTTP targets", ()
   rejects("shell", { command: "wget --input-file=http://127.0.0.1:9999/y" }, root, PRIVACY_RULES.localHttp, allowed);
 });
 
+test("wget -i and --input-file bare operands are local files, not HTTP targets", () => {
+  // Bare words without a URL scheme are input file names; host-like suffixes
+  // such as .local or .internal must not be read as local hosts in any form.
+  assert.equal(checkPrivacy("shell", { command: "wget -i urls.local https://example.com/file" }, root), undefined);
+  assert.equal(checkPrivacy("shell", { command: "wget --input-file=urls.internal https://example.org/a" }, root), undefined);
+  assert.equal(checkPrivacy("shell", { command: "wget --input-file urls.internal https://example.org/a" }, root), undefined);
+  assert.equal(checkPrivacy("shell", { command: "wget -qi localhost https://example.com/file" }, root), undefined);
+  assert.equal(checkPrivacy("shell", { command: "wget -iurls.local https://example.com/file" }, root), undefined);
+  // Explicit URL operands keep the local HTTP policy in every form.
+  rejects("shell", { command: "wget -i http://localhost:8000/x" }, root, PRIVACY_RULES.localHttp);
+  rejects("shell", { command: "wget --input-file=http://127.0.0.1:9999/y" }, root, PRIVACY_RULES.localHttp);
+  rejects("shell", { command: "wget -qihttp://[::1]:8080/z" }, root, PRIVACY_RULES.localHttp);
+  const allowed = makeConfig({ localHttp: { allowedOrigins: ["http://localhost:8000"] } });
+  assert.equal(checkPrivacy("shell", { command: "wget -i http://localhost:8000/x" }, root, allowed), undefined);
+  rejects("shell", { command: "wget --input-file=http://127.0.0.1:9999/y" }, root, PRIVACY_RULES.localHttp, allowed);
+});
+
 test("wget -i attached operand is validated including query equals signs", () => {
   rejects("shell", { command: "wget -ihttp://localhost:8000/x" }, root, PRIVACY_RULES.localHttp);
   rejects("shell", { command: "wget -ihttp://127.0.0.1:9999/y?a=b" }, root, PRIVACY_RULES.localHttp);
