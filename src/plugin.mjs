@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { CONFIG_ERROR_PREFIX, DEFAULT_CONFIG_PATH, loadConfig } from "./config.mjs";
+import { checkBrowser } from "./rules/browser.mjs";
 import { checkModels } from "./rules/models.mjs";
 import { checkPrivacy } from "./rules/privacy.mjs";
 import { SUBAGENT_TOOL, createSessionGuard } from "./rules/sessions.mjs";
@@ -9,6 +10,67 @@ import { checkShell } from "./rules/shell.mjs";
 const PLUGIN_ID = "opencode-guardrails";
 const ROOT_MISSING_RULE = "GUARDRAILS_ROOT_MISSING";
 const JSON_POINTER_PATTERN = /^(?:\/(?:[^~]|~[01])*)*$/;
+
+export const LOCAL_DIAGNOSIS_TOOL = "local_diagnosis";
+export const LOCAL_ACCESS_RULES = Object.freeze({
+  agentNotAllowed: "LOCAL_ACCESS_AGENT_NOT_ALLOWED",
+  diagnosisNotAllowed: "LOCAL_DIAGNOSIS_NOT_ALLOWED",
+});
+
+const SPECIALIST_AGENTS = new Set(["log-analyst", "live-tester"]);
+const DIAGNOSIS_KEYS = new Set(["role", "question", "model"]);
+const DELEGATION_AGENT_KEYS = new Set(["agent", "subagenttype", "agenttype"]);
+
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function normalizeAgentName(value) {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function isSpecialistAgent(value) {
+  return SPECIALIST_AGENTS.has(normalizeAgentName(value));
+}
+
+function isSpecialistDelegation(input) {
+  if (!isRecord(input)) return false;
+  for (const [key, value] of Object.entries(input)) {
+    const normalizedKey = key.toLowerCase().replace(/[-_\s]/g, "");
+    if (DELEGATION_AGENT_KEYS.has(normalizedKey) && isSpecialistAgent(value)) return true;
+  }
+  return false;
+}
+
+/**
+ * Guard for the controlled local_diagnosis tool. It is available only with
+ * an opt-in localAccess block, only to the developer caller, and only with a
+ * specialist role, a non-empty question, an optional exact local model and
+ * no extra parameters. The question is privacy-checked as a subagent prompt
+ * so secrets cannot be routed to a local model through this tool. The actual
+ * tool execution (including any private browser adapter) is wired elsewhere;
+ * this hook only decides whether a call may proceed.
+ */
+function checkLocalDiagnosis(event, root, config) {
+  const deny = () => {
+    throw new Error(LOCAL_ACCESS_RULES.diagnosisNotAllowed);
+  };
+  if (!config.localAccess) deny();
+  if (normalizeAgentName(event?.agent) !== "developer") deny();
+  const input = event?.input;
+  if (!isRecord(input)) deny();
+  for (const key of Object.keys(input)) {
+    if (!DIAGNOSIS_KEYS.has(key)) deny();
+  }
+  if (!isSpecialistAgent(input.role)) deny();
+  if (typeof input.question !== "string" || input.question.trim().length === 0) deny();
+  if ("model" in input) {
+    if (typeof input.model !== "string" || !config.localAccess.models.includes(input.model)) {
+      deny();
+    }
+  }
+  checkPrivacy("subagent", { prompt: input.question }, root, config);
+}
 
 function resolveRoot(ctx) {
   const directory = ctx?.location?.directory;
@@ -104,6 +166,24 @@ const plugin = {
     try {
       registrations.push(
         await ctx.tool.hook("execute.before", (event) => {
+          if (event.tool === LOCAL_DIAGNOSIS_TOOL) {
+            checkLocalDiagnosis(event, root, config);
+            return;
+          }
+          if (config.localAccess) {
+            // Native browser tools are never exposed with localAccess: the
+            // privileged adapter stays private to local_diagnosis. There is
+            // no native raw specialist session either, so specialist tool
+            // use and delegation to a specialist are denied outright; the
+            // only route to a specialist role is local_diagnosis above.
+            checkBrowser(event, config.localAccess.liveOrigins, false);
+            const specialistCaller = isSpecialistAgent(event.agent);
+            const specialistDelegation =
+              event.tool === SUBAGENT_TOOL && isSpecialistDelegation(event.input);
+            if (specialistCaller || specialistDelegation) {
+              throw new Error(LOCAL_ACCESS_RULES.agentNotAllowed);
+            }
+          }
           if (config.privacy.enabled) {
             checkPrivacy(event.tool, event.input, root, config);
           }
