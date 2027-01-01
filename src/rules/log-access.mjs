@@ -1,6 +1,8 @@
 import { realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, resolve, sep } from "node:path";
 
+import { globToRegExp } from "../glob.mjs";
+
 export const LOG_ACCESS_DENIED = "LOG_ACCESS_DENIED";
 export const LOG_ACCESS_RULES = Object.freeze({ denied: LOG_ACCESS_DENIED });
 
@@ -17,12 +19,28 @@ const ALLOWED_KEYS = {
 
 // Narrow log filename allowlist: normal logs plus numeric/date rotation
 // suffixes only (app.log, app.log.1, app.log.2026-01-01, app.txt.2).
-// Everything else (databases, secrets, markdown, executables) is denied.
 const LOG_FILE_RE =
   /^[a-z0-9][a-z0-9._-]*\.(?:log|txt)(?:\.\d+|\.\d{4}-\d{2}-\d{2}(?:-\d{2}-\d{2}-\d{2})?|-\d{4}-\d{2}-\d{2}(?:-\d{2}-\d{2}-\d{2})?)?$/i;
 // Same shape as a glob for the final filename segment (or grep `include`).
 const LOG_GLOB_RE =
   /^(?:\*|[a-z0-9][a-z0-9._*-]*)\.(?:log|txt)(?:\.\d+|\.\d{4}-\d{2}-\d{2}(?:-\d{2}-\d{2}-\d{2})?|-\d{4}-\d{2}-\d{2}(?:-\d{2}-\d{2}-\d{2})?)?$/i;
+
+// Sensitive filename stems are denied even when they look like log names
+// (credentials.txt, secret.log), by real basename, by alias target, and by
+// glob patterns that could expand to such a name.
+const SENSITIVE_BASENAME_RE =
+  /(credential|secret|password|passwd|pwd|token|api[-_]?key|private[-_]?key|access[-_]?key|client[-_]?secret)/i;
+const SENSITIVE_SAMPLES = [
+  "credentials.log",
+  "credentials.txt",
+  "secret.log",
+  "secret.txt",
+  "password.log",
+  "passwd.log",
+  "token.log",
+  "my-secret.log",
+  "api-key.log",
+];
 
 function deny() {
   throw new Error(LOG_ACCESS_DENIED);
@@ -63,28 +81,27 @@ function statOrDeny(realPath) {
   }
 }
 
-function isInsideOrEqual(child, parent) {
-  return child === parent || (parent !== sep && child.startsWith(parent + sep));
-}
-
-function isStrictlyInside(file, dir) {
-  return dir !== sep && file.startsWith(dir + sep);
-}
-
 /**
- * Resolve the project root and trusted log roots. Every path must exist and
- * canonicalize via the native realpath; roots must be directories, must not
- * be the filesystem root or the project root itself. Any failure denies.
+ * A configured path is trusted only in its exact canonical form: the lexical
+ * resolved path must equal its native realpath. Any symlink component (in
+ * the root, a parent, or the entry itself, including a replaced target)
+ * therefore denies — configure the real mount path directly instead.
  */
+function canonicalConfigured(lexicalAbsolute) {
+  const real = realpathOrDeny(lexicalAbsolute);
+  if (real !== lexicalAbsolute) deny();
+  return real;
+}
+
 function resolveRoots(root, logRoots) {
   if (!isNonEmptyString(root) || hasUnsafePathChars(root)) deny();
   if (!Array.isArray(logRoots) || logRoots.length === 0) deny();
-  const realRoot = realpathOrDeny(resolve(root));
+  const realRoot = canonicalConfigured(resolve(root));
   if (!statOrDeny(realRoot).isDirectory()) deny();
   const roots = [];
   for (const entry of logRoots) {
     if (!isNonEmptyString(entry) || hasUnsafePathChars(entry) || /[*?[\]{}()]/.test(entry)) deny();
-    const real = realpathOrDeny(resolve(realRoot, entry));
+    const real = canonicalConfigured(resolve(realRoot, entry));
     if (!statOrDeny(real).isDirectory()) deny();
     if (real === sep || real === realRoot) deny();
     if (!roots.includes(real)) roots.push(real);
@@ -93,22 +110,69 @@ function resolveRoots(root, logRoots) {
   return { realRoot, roots };
 }
 
+function isInsideOrEqual(child, parent) {
+  return child === parent || (parent !== sep && child.startsWith(parent + sep));
+}
+
+function isStrictlyInside(file, dir) {
+  return dir !== sep && file.startsWith(dir + sep);
+}
+
+function isSensitiveBasename(name) {
+  return SENSITIVE_BASENAME_RE.test(String(name).toLowerCase());
+}
+
 /**
- * An explicit existing regular log file: native-realpath-resolved, strictly
- * inside a trusted log root, with an allowlisted real basename. Nonexistent
- * paths, directories, symlink loops, alias escapes and non-log names deny.
+ * True when a filename glob could expand to a sensitive-stem log name.
+ * Extension-only patterns "*.log"/"*.txt" are exempt: glob only lists names
+ * inside an already trusted root, and reading any matched sensitive file is
+ * denied again by the real-basename check in realLogFile.
  */
-function realLogFile(absolutePath, roots) {
+function globMatchesSensitive(segment) {
+  if (segment === "*.log" || segment === "*.txt") return false;
+  if (isSensitiveBasename(segment.replace(/[*?]/g, ""))) return true;
+  let regex;
+  try {
+    regex = globToRegExp(segment);
+  } catch {
+    deny();
+  }
+  return SENSITIVE_SAMPLES.some((sample) => regex.test(sample));
+}
+
+/**
+ * Exact absolute candidate for a tool path: no dot or empty segments (a
+ * lexical resolve would misread `link/../file` when `link` is a symlink), so
+ * the string checked here is the string the tool will traverse.
+ */
+function exactAbsolute(raw, canonicalBase) {
+  if (!isNonEmptyString(raw) || hasUnsafePathChars(raw)) deny();
+  const parts = raw.split("/");
+  const start = raw.startsWith("/") ? 1 : 0;
+  for (let index = start; index < parts.length; index += 1) {
+    if (parts[index] === "" || parts[index] === "." || parts[index] === "..") deny();
+  }
+  return isAbsolute(raw) ? raw : `${canonicalBase}/${raw}`;
+}
+
+function realpathExact(absolutePath) {
   const real = realpathOrDeny(absolutePath);
-  if (!statOrDeny(real).isFile()) deny();
-  if (!roots.some((candidate) => isStrictlyInside(real, candidate))) deny();
-  if (!LOG_FILE_RE.test(basename(real))) deny();
+  if (real !== absolutePath) deny();
   return real;
 }
 
-function targetPath(raw, realRoot) {
-  if (!isNonEmptyString(raw) || hasUnsafePathChars(raw)) deny();
-  return resolve(realRoot, raw);
+/**
+ * An explicit existing regular log file at its exact canonical path: no
+ * symlink components anywhere (roots, parents, or the file itself), strictly
+ * inside a trusted log root, allowlisted and non-sensitive real basename.
+ */
+function realLogFile(absolutePath, roots) {
+  const real = realpathExact(absolutePath);
+  if (!statOrDeny(real).isFile()) deny();
+  if (!roots.some((candidate) => isStrictlyInside(real, candidate))) deny();
+  const name = basename(real);
+  if (!LOG_FILE_RE.test(name) || isSensitiveBasename(name)) deny();
+  return real;
 }
 
 function checkRead(input, realRoot, roots) {
@@ -117,7 +181,7 @@ function checkRead(input, realRoot, roots) {
       if (typeof input[key] !== "number" || !Number.isFinite(input[key]) || input[key] < 0) deny();
     }
   }
-  realLogFile(targetPath(input.path, realRoot), roots);
+  realLogFile(exactAbsolute(input.path, realRoot), roots);
 }
 
 function checkGrep(input, realRoot, roots) {
@@ -125,12 +189,12 @@ function checkGrep(input, realRoot, roots) {
   // Directory targets are denied: recursive grep below a root cannot be
   // proven to skip protected files or symlinked subtrees. `path` must name
   // one explicit log file; `include`, if present, must be an allowlisted
-  // filename glob (or "*").
-  realLogFile(targetPath(input.path, realRoot), roots);
+  // filename glob (or "*") that cannot expand to a sensitive-stem name.
+  realLogFile(exactAbsolute(input.path, realRoot), roots);
   if (input.include !== undefined) {
     const include = input.include;
     if (!isNonEmptyString(include) || include.includes("/") || hasUnsafePathChars(include)) deny();
-    if (include !== "*" && !LOG_GLOB_RE.test(include)) deny();
+    if (include !== "*" && (!LOG_GLOB_RE.test(include) || globMatchesSensitive(include))) deny();
   }
 }
 
@@ -145,37 +209,37 @@ function checkGlob(input, realRoot, roots) {
 
   let baseReal = realRoot;
   if (input.path !== undefined) {
-    const rawBase = targetPath(input.path, realRoot);
-    baseReal = realpathOrDeny(rawBase);
+    baseReal = realpathExact(exactAbsolute(input.path, realRoot));
     if (!statOrDeny(baseReal).isDirectory()) deny();
     if (!roots.some((candidate) => isInsideOrEqual(baseReal, candidate))) deny();
   }
 
   const absolute = isAbsolute(pattern);
   if (absolute && input.path !== undefined) deny();
-  const segments = pattern.split("/");
-  const parts = absolute ? segments.slice(1) : segments;
+  const parts = absolute ? pattern.split("/").slice(1) : pattern.split("/");
   if (parts.length === 0 || parts.some((part) => part === "" || part === "." || part === "..")) deny();
 
   const metaIndex = parts.findIndex(hasMeta);
   if (metaIndex === -1) {
-    // Literal pattern: must name one explicit existing log file.
-    const abs = absolute ? `/${parts.join("/")}` : resolve(baseReal, parts.join("/"));
+    // Literal pattern: must name one explicit existing log file at its
+    // exact canonical path.
+    const abs = absolute ? `/${parts.join("/")}` : `${baseReal}/${parts.join("/")}`;
     realLogFile(abs, roots);
     return;
   }
 
   // Meta pattern: only the final filename segment may carry `*`/`?`, and it
-  // must match the narrow log glob allowlist. `**`, meta directory segments
-  // and everything after a meta segment are denied because their expansion
-  // cannot be proven to stay inside the roots (symlink subtrees included).
+  // must match the narrow log glob allowlist without being able to expand
+  // to a sensitive-stem name. `**`, meta directory segments and everything
+  // after a meta segment are denied.
   if (metaIndex !== parts.length - 1) deny();
-  if (!LOG_GLOB_RE.test(parts[parts.length - 1])) deny();
+  const final = parts[parts.length - 1];
+  if (!LOG_GLOB_RE.test(final) || globMatchesSensitive(final)) deny();
 
   const prefix = parts.slice(0, metaIndex);
   const prefixAbs =
-    prefix.length === 0 ? (absolute ? sep : baseReal) : absolute ? `/${prefix.join("/")}` : resolve(baseReal, prefix.join("/"));
-  const realPrefix = realpathOrDeny(prefixAbs);
+    prefix.length === 0 ? (absolute ? sep : baseReal) : absolute ? `/${prefix.join("/")}` : `${baseReal}/${prefix.join("/")}`;
+  const realPrefix = realpathExact(prefixAbs);
   if (!statOrDeny(realPrefix).isDirectory()) deny();
   if (!roots.some((candidate) => isInsideOrEqual(realPrefix, candidate))) deny();
 }
@@ -187,14 +251,21 @@ function checkGlob(input, realRoot, roots) {
  * glob { pattern, path? } — strict key allowlists, every other shape denies
  * with the constant LOG_ACCESS_DENIED (no input values are echoed).
  *
- * Safety is proven, not assumed: all resolution uses the native
- * realpathSync.native and fails closed on any error (missing paths and
- * symlink loops included). read/grep must name an explicit existing regular
- * file strictly inside a trusted log root whose real basename matches the
- * narrow log allowlist; directory targets (listings and recursive search)
- * are denied. glob is allowed only for a literal log file or a pattern whose
- * literal prefix realpaths to a directory inside a trusted root and whose
- * single final filename segment matches the log glob allowlist.
+ * Trust is anchored in exact canonical paths only: the configured project
+ * root and every configured log root must satisfy
+ * nativeRealpath(resolve(configured)) === resolve(configured), so any
+ * symlink component (root, parent, or entry, including a replaced target)
+ * denies — configure the real mount path directly. Tool paths must be clean
+ * (no dot/empty segments) and must likewise equal their native realpath, so
+ * no alias or symlinked parent can substitute a different file. read/grep
+ * must name one explicit existing regular file strictly inside a trusted
+ * root with a narrow, non-sensitive log basename; directory targets are
+ * denied. glob is allowed only for a literal log file or a pattern whose
+ * literal prefix is an exact canonical directory inside a trusted root and
+ * whose single final filename segment matches the log glob allowlist
+ * without being able to expand to a sensitive-stem name. The check is
+ * point-in-time: it cannot prevent a replacement racing the tool execution
+ * after the check has passed.
  */
 export function checkLogAccess(event, root, logRoots) {
   if (!isRecord(event)) deny();

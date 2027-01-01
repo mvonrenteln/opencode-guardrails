@@ -24,13 +24,19 @@ function fixture() {
   writeFileSync(join(logs, ".env"), "synthetic");
   writeFileSync(join(logs, "cert.pem"), "synthetic");
   writeFileSync(join(logs, "readme.md"), "synthetic");
+  writeFileSync(join(logs, "secret.log"), "synthetic");
+  writeFileSync(join(logs, "credentials.txt"), "synthetic");
   writeFileSync(join(outside, "note.log"), "synthetic");
   symlinkSync(logs, join(root, "alias-logs"));
   symlinkSync(outside, join(logs, "link-out"));
+  symlinkSync(join(logs, "sub"), join(logs, "link-sub"));
   symlinkSync(join(outside, "note.log"), join(logs, "link-file.log"));
   symlinkSync(join(logs, "data.db"), join(logs, "alias-db"));
   symlinkSync(join(logs, "data.db"), join(logs, "alias-to-db.log"));
+  symlinkSync(join(logs, "secret.log"), join(logs, "alias-secret.log"));
+  symlinkSync(join(logs, "credentials.txt"), join(logs, "innocent.log"));
   symlinkSync("loop", join(logs, "loop"));
+  symlinkSync(root, join(root, "rootlink"));
   return root;
 }
 
@@ -66,7 +72,6 @@ test("V2 contract: read/grep/glob use path, pattern and include", () => {
   allows(read({ path: "logs/app.log" }));
   allows(read({ path: "logs/app.log", offset: 0, limit: 50 }));
   allows(read({ path: join(root, "logs", "sub", "nested.log") }));
-  allows(read({ path: "alias-logs/app.log" }));
   rejects(read({ filePath: "logs/app.log" }));
   rejects(read({ file_path: "logs/app.log" }));
   rejects(read({}));
@@ -105,6 +110,26 @@ test("allows normal and rotated log filenames only", () => {
   rejects(read({ path: "logs/cert.pem" }));
 });
 
+test("R3 regression: sensitive-stem log names deny, also via aliases and globs", () => {
+  rejects(read({ path: "logs/secret.log" }));
+  rejects(read({ path: "logs/credentials.txt" }));
+  rejects(read({ path: "logs/alias-secret.log" }));
+  rejects(read({ path: "logs/innocent.log" }));
+  rejects(grep({ pattern: "x", path: "logs/secret.log" }));
+  rejects(grep({ pattern: "x", path: "logs/credentials.txt" }));
+  rejects(grep({ pattern: "x", path: "logs/app.log", include: "secret*.log" }));
+  rejects(grep({ pattern: "x", path: "logs/app.log", include: "s*.log" }));
+  rejects(grep({ pattern: "x", path: "logs/app.log", include: "*secret*.log" }));
+  rejects(glob({ pattern: "logs/secret.log" }));
+  rejects(glob({ pattern: "logs/credentials.txt" }));
+  rejects(glob({ pattern: "logs/secret*.log" }));
+  rejects(glob({ pattern: "logs/s*.log" }));
+  rejects(glob({ pattern: "logs/c*.txt" }));
+  rejects(glob({ pattern: "logs/*secret*.log" }));
+  allows(glob({ pattern: "logs/*.log" }));
+  allows(glob({ pattern: "logs/app*.log" }));
+});
+
 test("rejects directories, missing paths and symlink loops (fail closed)", () => {
   rejects(read({ path: "logs" }));
   rejects(read({ path: "logs/sub" }));
@@ -115,14 +140,17 @@ test("rejects directories, missing paths and symlink loops (fail closed)", () =>
   rejects(grep({ pattern: "x", path: "logs/missing.log" }));
 });
 
-test("rejects alias escapes and protected real basenames", () => {
+test("rejects alias escapes, symlinked parents and protected real basenames", () => {
   rejects(read({ path: "other/note.log" }));
   rejects(read({ path: "logs/../other/note.log" }));
+  rejects(read({ path: "logs/sub/../app.log" }));
+  rejects(read({ path: "logs/./app.log" }));
   rejects(read({ path: join(root, "other", "note.log") }));
   rejects(read({ path: "logs/link-out/note.log" }));
+  rejects(read({ path: "logs/link-sub/nested.log" }));
   rejects(read({ path: "logs/link-file.log" }));
+  rejects(read({ path: "alias-logs/app.log" }));
   rejects(read({ path: "logs/alias-db" }));
-  // R3 regression: an innocent alias name resolving to a protected file.
   rejects(read({ path: "logs/alias-to-db.log" }));
   rejects(read({ path: "../outside.log" }));
   rejects(read({ path: "C:\\logs\\app.log" }));
@@ -131,6 +159,8 @@ test("rejects alias escapes and protected real basenames", () => {
   rejects(grep({ pattern: "x", path: "logs/link-out" }));
   rejects(grep({ pattern: "x", path: "." }));
   rejects(grep({ pattern: "x", path: root }));
+  rejects(glob({ pattern: "alias-logs/*.log" }));
+  rejects(glob({ pattern: "*.log", path: "alias-logs" }));
 });
 
 test("grep include must be an allowlisted log filename glob", () => {
@@ -150,7 +180,6 @@ test("glob is allowed only when demonstrably safe", () => {
   allows(glob({ pattern: "logs/app.log.1" }));
   allows(glob({ pattern: "logs/sub/nested.log" }));
   allows(glob({ pattern: join(root, "logs", "sub", "*.log") }));
-  // Recursive/meta-directory expansion cannot be proven safe: denied.
   rejects(glob({ pattern: "logs/**/*.log" }));
   rejects(glob({ pattern: "logs/**" }));
   rejects(glob({ pattern: "logs/*" }));
@@ -162,6 +191,7 @@ test("glob is allowed only when demonstrably safe", () => {
   rejects(glob({ pattern: "logs/*.log.*" }));
   rejects(glob({ pattern: "logs/alias-to-db.log" }));
   rejects(glob({ pattern: "logs/link-out/*.log" }));
+  rejects(glob({ pattern: "logs/link-sub/*.log" }));
   rejects(glob({ pattern: "logs/../other/*.log" }));
   rejects(glob({ pattern: "logs/./app.log" }));
   rejects(glob({ pattern: "logs//app.log" }));
@@ -173,6 +203,26 @@ test("glob is allowed only when demonstrably safe", () => {
   rejects(glob({ pattern: "logs/*.log", path: "logs/app.log" }));
   rejects(glob({ pattern: join(root, "logs", "*.log"), path: "logs" }));
   rejects(glob({ pattern: "logs/missing.log" }));
+});
+
+test("R4 regression: symlink roots, parents and replaced targets deny", () => {
+  const event = read({ path: "logs/app.log" });
+  rejects(event, root, ["alias-logs"]);
+  rejects(event, root, [join(root, "alias-logs")]);
+  rejects(event, root, ["alias-logs/sub"]);
+  rejects(read({ path: join(root, "alias-logs", "app.log") }), root, [join(root, "alias-logs")]);
+  rejects(event, join(root, "rootlink"), LOG_ROOTS);
+  const swap = join(root, "swaproot");
+  try {
+    symlinkSync(join(root, "logs"), swap);
+    rejects(event, root, [swap]);
+    rmSync(swap);
+    symlinkSync(join(root, "other"), swap);
+    rejects(event, root, [swap]);
+  } finally {
+    rmSync(swap, { force: true });
+  }
+  allows(read({ path: join(root, "logs", "app.log") }), root, [join(root, "logs")]);
 });
 
 test("allows absolute external log roots and rejects them when not configured", () => {
