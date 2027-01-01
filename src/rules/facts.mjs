@@ -13,17 +13,20 @@ import { checkPrivacy } from "./privacy.mjs";
  *
  * The return value always has the shape
  * `{ facts, incomplete, restoration, residual }` where residual is
- * `{ kind, count }` with kind in RESIDUAL_KINDS (bounded technical enum,
- * default "unknown") and count an integer in [0, 1_000_000] (default 0),
- * describing the kind and scope (number of affected items) of a pending
- * unrestored live-test change. Residual is retained from its own validated
- * field only while restoration is "pending"; with restoration "none" or
- * "restored" nothing remains pending, and with "unknown" a claimed scope is
- * not trusted, so both cases return the safe default
- * `{ kind: "unknown", count: 0 }` (a supplied residual then also marks the
- * report incomplete). While pending, kind and count are validated per
- * field (invalid kind -> "unknown", invalid count -> 0); a non-object
- * residual or one with unexpected keys resets both fields to the default.
+ * `{ kind, count }`: kind names the kind of un-restored write and must be in
+ * RESIDUAL_KINDS ("favorite", "tag", "rating", "collection", "setting",
+ * "other", "unknown"), and count is its scope as a positive integer in
+ * [1, 1_000_000], or null when the scope is unknown. Residual is retained
+ * from its own validated field only while restoration is "pending"; with
+ * restoration "none" or "restored" nothing remains pending, and with
+ * "unknown" a claimed scope is not trusted, so both cases return the safe
+ * default `{ kind: "unknown", count: null }` (a supplied residual then also
+ * marks the report incomplete). While pending, a missing residual marks the
+ * report incomplete, and kind and count are validated per field: an
+ * invalid kind becomes "unknown" and a missing, non-positive, non-integer,
+ * out-of-range, or null count becomes null (never a misleading zero); both
+ * mark the report incomplete. A non-object residual or one with unexpected
+ * keys resets both fields to the default.
  *
  * `restoration` and `residual` are read from their own fields before `facts`
  * is filtered and are never derived from the facts text, so filtering cannot
@@ -50,7 +53,7 @@ const ROLES = new Set(["log-analyst", "live-tester"]);
 const ALLOWED_KEYS = new Set(["facts", "incomplete", "residual", "restoration"]);
 const RESTORATION_VALUES = new Set(["none", "restored", "pending", "unknown"]);
 const RESIDUAL_KINDS = new Set([
-  "unknown", "latency", "error", "timeout", "throughput", "resource", "state", "other",
+  "favorite", "tag", "rating", "collection", "setting", "other", "unknown",
 ]);
 const MAX_RESIDUAL_COUNT = 1_000_000;
 const PROTECTED_COMPONENTS = new Set(["channel", "channels", "log", "logs"]);
@@ -90,7 +93,7 @@ const LEAK_PATTERNS = [
 ];
 
 function defaultResidual() {
-  return { kind: "unknown", count: 0 };
+  return { kind: "unknown", count: null };
 }
 
 function fallback(restoration = "unknown") {
@@ -171,11 +174,11 @@ function extractResidual(parsed, role, restorationValue) {
   }
   const kindValid = RESIDUAL_KINDS.has(raw.kind);
   const countValid =
-    Number.isInteger(raw.count) && raw.count >= 0 && raw.count <= MAX_RESIDUAL_COUNT;
+    Number.isInteger(raw.count) && raw.count >= 1 && raw.count <= MAX_RESIDUAL_COUNT;
   return {
     value: {
       kind: kindValid ? raw.kind : "unknown",
-      count: countValid ? (raw.count === 0 ? 0 : raw.count) : 0,
+      count: countValid ? raw.count : null,
     },
     invalid: !kindValid || !countValid,
   };

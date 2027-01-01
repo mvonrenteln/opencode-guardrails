@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { filterFacts } from "../src/rules/facts.mjs";
 
-const NO_RESIDUAL = Object.freeze({ kind: "unknown", count: 0 });
+const NO_RESIDUAL = Object.freeze({ kind: "unknown", count: null });
 const FALLBACK = Object.freeze({
   facts: "",
   incomplete: true,
@@ -26,8 +26,8 @@ test("passes clean technical observations for both specialist roles", () => {
     residual: NO_RESIDUAL,
   });
   assert.deepEqual(
-    filterFacts(payload({ facts, incomplete: true, restoration: "pending", residual: { kind: "state", count: 2 } }), "live-tester"),
-    { facts, incomplete: true, restoration: "pending", residual: { kind: "state", count: 2 } },
+    filterFacts(payload({ facts, incomplete: true, restoration: "pending", residual: { kind: "setting", count: 2 } }), "live-tester"),
+    { facts, incomplete: true, restoration: "pending", residual: { kind: "setting", count: 2 } },
   );
 });
 
@@ -59,7 +59,7 @@ test("discards the entire facts string on any sensitive hit but keeps restoratio
       facts: lines.join("\n"),
       incomplete: false,
       restoration: "pending",
-      residual: { kind: "timeout", count: 3 },
+      residual: { kind: "favorite", count: 3 },
     }),
     "live-tester",
   );
@@ -68,7 +68,7 @@ test("discards the entire facts string on any sensitive hit but keeps restoratio
     facts: "",
     incomplete: true,
     restoration: "pending",
-    residual: { kind: "timeout", count: 3 },
+    residual: { kind: "favorite", count: 3 },
   });
   assert.ok(!JSON.stringify(result).includes("SYNTHETIC"));
 });
@@ -84,7 +84,7 @@ test("fails closed with the constant fallback for malformed or untrusted input",
     [valid, "developer"],
     [valid, undefined],
     [valid, null],
-    [payload({ facts: "x".repeat(70_000), incomplete: false, restoration: "restored", residual: { kind: "error", count: 1 } }), "live-tester"],
+    [payload({ facts: "x".repeat(70_000), incomplete: false, restoration: "restored", residual: { kind: "tag", count: 1 } }), "live-tester"],
   ];
   for (const [value, role] of cases) {
     const result = filterFacts(value, role);
@@ -103,7 +103,7 @@ test("unexpected fields void the facts but keep valid restoration and residual s
       facts: "p95 was 842 ms.",
       incomplete: false,
       restoration: "pending",
-      residual: { kind: "error", count: 1 },
+      residual: { kind: "tag", count: 1 },
       rawLog: "SYNTHETIC-RAW-LINE",
     }),
     "live-tester",
@@ -112,7 +112,7 @@ test("unexpected fields void the facts but keep valid restoration and residual s
     facts: "",
     incomplete: true,
     restoration: "pending",
-    residual: { kind: "error", count: 1 },
+    residual: { kind: "tag", count: 1 },
   });
 
   const withProto = filterFacts(
@@ -126,8 +126,8 @@ test("type violations stay in their own channel", () => {
   const clean = "p95 was 842 ms over 1284 calls.";
 
   assert.deepEqual(
-    filterFacts(payload({ facts: 123, incomplete: false, restoration: "pending", residual: { kind: "latency", count: 4 } }), "live-tester"),
-    { facts: "", incomplete: true, restoration: "pending", residual: { kind: "latency", count: 4 } },
+    filterFacts(payload({ facts: 123, incomplete: false, restoration: "pending", residual: { kind: "rating", count: 4 } }), "live-tester"),
+    { facts: "", incomplete: true, restoration: "pending", residual: { kind: "rating", count: 4 } },
   );
   assert.deepEqual(
     filterFacts(payload({ facts: clean, incomplete: "yes", restoration: "none" }), "live-tester"),
@@ -156,34 +156,34 @@ test("residual is retained only for a pending live restoration and validated per
     facts: clean, incomplete: false, restoration: "restored", residual: NO_RESIDUAL,
   });
   // Unknown restoration state: a supplied residual is not trusted.
-  assert.deepEqual(run({ residual: { kind: "timeout", count: 3 } }), {
+  assert.deepEqual(run({ residual: { kind: "favorite", count: 3 } }), {
     facts: clean, incomplete: true, restoration: "unknown", residual: NO_RESIDUAL,
   });
   // Restored: no residual remains, so a supplied one is discarded as contradictory.
-  assert.deepEqual(run({ restoration: "restored", residual: { kind: "timeout", count: 3 } }), {
+  assert.deepEqual(run({ restoration: "restored", residual: { kind: "favorite", count: 3 } }), {
     facts: clean, incomplete: true, restoration: "restored", residual: NO_RESIDUAL,
   });
-  // Per-field validation while pending.
-  assert.deepEqual(run({ restoration: "pending", residual: { kind: "bogus", count: 5 } }), {
+  // Per-field validation while pending: kind is the kind of un-restored write;
+  // an unknown scope is null, never a misleading zero.
+  assert.deepEqual(run({ restoration: "pending", residual: { kind: "latency", count: 5 } }), {
     facts: clean, incomplete: true, restoration: "pending", residual: { kind: "unknown", count: 5 },
   });
-  assert.deepEqual(run({ restoration: "pending", residual: { kind: "timeout", count: -1 } }), {
-    facts: clean, incomplete: true, restoration: "pending", residual: { kind: "timeout", count: 0 },
+  for (const count of [0, -1, 1.5, 1_000_001, null]) {
+    assert.deepEqual(run({ restoration: "pending", residual: { kind: "collection", count } }), {
+      facts: clean, incomplete: true, restoration: "pending", residual: { kind: "collection", count: null },
+    });
+  }
+  assert.deepEqual(run({ restoration: "pending", residual: { kind: "other" } }), {
+    facts: clean, incomplete: true, restoration: "pending", residual: { kind: "other", count: null },
   });
-  assert.deepEqual(run({ restoration: "pending", residual: { kind: "timeout", count: 1.5 } }), {
-    facts: clean, incomplete: true, restoration: "pending", residual: { kind: "timeout", count: 0 },
-  });
-  assert.deepEqual(run({ restoration: "pending", residual: { kind: "timeout", count: 1_000_001 } }), {
-    facts: clean, incomplete: true, restoration: "pending", residual: { kind: "timeout", count: 0 },
-  });
-  assert.deepEqual(run({ restoration: "pending", residual: { kind: "timeout", count: 3, extra: 1 } }), {
+  assert.deepEqual(run({ restoration: "pending", residual: { kind: "favorite", count: 3, extra: 1 } }), {
     facts: clean, incomplete: true, restoration: "pending", residual: NO_RESIDUAL,
   });
-  assert.deepEqual(run({ restoration: "pending", residual: "timeout" }), {
+  assert.deepEqual(run({ restoration: "pending", residual: "favorite" }), {
     facts: clean, incomplete: true, restoration: "pending", residual: NO_RESIDUAL,
   });
   // The log analyst has no residual workflow.
-  assert.deepEqual(run({ residual: { kind: "timeout", count: 3 } }, "log-analyst"), {
+  assert.deepEqual(run({ residual: { kind: "favorite", count: 3 } }, "log-analyst"), {
     facts: clean, incomplete: true, restoration: "none", residual: NO_RESIDUAL,
   });
 });
