@@ -4,7 +4,6 @@ export const BROWSER_RULES = Object.freeze({
   ORIGIN_NOT_ALLOWED: "BROWSER_ORIGIN_NOT_ALLOWED",
   SCRIPT_ORIGIN: "BROWSER_SCRIPT_ORIGIN",
   CODE_ORIGIN: "BROWSER_CODE_ORIGIN",
-  CODE_PROTECTED: "BROWSER_CODE_PROTECTED",
 });
 
 const LIVE_AGENT = "live-tester";
@@ -42,20 +41,27 @@ const CODE_MODE_TOOLS = new Set([
   "run_code",
 ]);
 
+const DESTINATION_TOKENS = new Set([
+  "file",
+  "path",
+  "dest",
+  "destination",
+  "dir",
+  "directory",
+  "folder",
+  "output",
+  "save",
+  "download",
+  "upload",
+  "cwd",
+  "workdir",
+]);
+
 const SHARED_NAMESPACE = /(?:^|_)(chrome_?dev_?tools)(?=_|$)/;
 const LIVE_NAMESPACE = /(?:^|_)(live_?chrome)(?=_|$)/;
-
-const PROTECTED_SEGMENT = /(?:^|[\\/"'`])(?:channels|logs|tiktok-media|tiktok-data|tiktok-favs|tiktok-logs)(?=[\\/"'`]|$)/i;
-const PROTECTED_DATABASE = /(?<![A-Za-z0-9_.-])(?:gallery|thumbs)\.db(?:-(?:wal|shm|journal))?(?![A-Za-z0-9_.-])/i;
-const PROTECTED_SQLITE = /[A-Za-z0-9_.-]+\.sqlite3?(?![A-Za-z0-9_.-])/i;
-const PROTECTED_ENV = /(?:^|[\\/"'`])\.env(?:\.[A-Za-z0-9_-]+)?(?=[\\/"'`]|$)/i;
-const PROTECTED_SECRET_FILE = /(?:^|[\\/"'`])[A-Za-z0-9_.-]+\.(?:pem|key)(?=[\\/"'`]|$)/i;
-const PROTECTED_CONFIG = /(?:\.config[\\/]opencode\b|\bopencode\.jsonc\b)/i;
-
 const SCHEME_URL_PATTERN = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>)\]},;]+/gi;
 const NON_HTTP_SCHEME_PATTERN = /\b(?:file|data|javascript|blob|about):[^\s"'`<>)\]},;]*/gi;
 const BARE_LOCAL_HOST_PATTERN = /(?<![A-Za-z0-9_.-])(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])(?::\d+)?(?![A-Za-z0-9_.-])/i;
-const RAW_NETWORK_PATTERN = /\bfetch\s*\(|\bnew\s+(?:WebSocket|EventSource|XMLHttpRequest)\b|\bXMLHttpRequest\b|\bnavigator\.sendBeacon\b|\baxios\b|\bhttps?\.request\b|\bnet\.connect\b/i;
 
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -65,9 +71,9 @@ function reject(rule) {
   throw new Error(rule);
 }
 
-function normalizeToolName(tool) {
-  if (typeof tool !== "string") return "";
-  return tool
+function normalizeIdentifier(value) {
+  if (typeof value !== "string") return "";
+  return value
     .trim()
     .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
     .toLowerCase()
@@ -76,31 +82,22 @@ function normalizeToolName(tool) {
 }
 
 function parseBrowserTool(tool) {
-  const normalized = normalizeToolName(tool);
+  const normalized = normalizeIdentifier(tool);
   if (normalized.length === 0) return null;
-  const shared = SHARED_NAMESPACE.exec(normalized);
-  if (shared) {
-    const suffix = normalized
-      .slice(shared.index + shared[0].length)
-      .replace(/^_+/, "");
-    return { kind: "shared", tool: suffix };
-  }
-  const live = LIVE_NAMESPACE.exec(normalized);
-  if (live) {
-    const suffix = normalized
-      .slice(live.index + live[0].length)
-      .replace(/^_+/, "");
-    return { kind: "live", tool: suffix };
+  for (const [kind, pattern] of [["shared", SHARED_NAMESPACE], ["live", LIVE_NAMESPACE]]) {
+    const match = pattern.exec(normalized);
+    if (match) {
+      const suffix = normalized.slice(match.index + match[0].length).replace(/^_+/, "");
+      return { kind, tool: suffix };
+    }
   }
   return null;
 }
 
 function normalizeOrigin(value) {
-  if (typeof value !== "string") return null;
-  const text = value.trim();
-  if (text.length === 0) return null;
+  if (typeof value !== "string" || value.trim().length === 0) return null;
   try {
-    const url = new URL(text);
+    const url = new URL(value.trim());
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
     if (!url.hostname || url.username || url.password) return null;
     return url.origin.toLowerCase();
@@ -126,11 +123,9 @@ function normalizeAllowedOrigins(liveOrigins) {
 }
 
 function parseHttpUrl(value) {
-  if (typeof value !== "string") return null;
-  const text = value.trim();
-  if (text.length === 0) return null;
+  if (typeof value !== "string" || value.trim().length === 0) return null;
   try {
-    const url = new URL(text);
+    const url = new URL(value.trim());
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
     if (!url.hostname || url.username || url.password) return null;
     return url;
@@ -139,14 +134,30 @@ function parseHttpUrl(value) {
   }
 }
 
+function isLocalHostname(hostname) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (host.endsWith(".local") || host.endsWith(".internal")) return true;
+  if (host === "host.docker.internal" || host === "host.containers.internal") return true;
+  if (host === "::1" || host === "::" || host === "0.0.0.0") return true;
+  if (/^(?:f[cd][0-9a-f]{0,2}|fe[89ab][0-9a-f]):/.test(host) || /^::ffff:/.test(host)) return true;
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return false;
+  const octets = host.split(".").map(Number);
+  if (octets.some((octet) => octet < 0 || octet > 255)) return false;
+  if (octets[0] === 127 || octets[0] === 0 || octets[0] === 10) return true;
+  if (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) return true;
+  if (octets[0] === 192 && octets[1] === 168) return true;
+  if (octets[0] === 169 && octets[1] === 254) return true;
+  return octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127;
+}
+
 function isAllowedLiveUrl(url, allowedOrigins) {
   return isLocalHostname(url.hostname) && allowedOrigins.has(url.origin.toLowerCase());
 }
 
 function validateNavigationUrl(raw, allowedOrigins) {
   const url = parseHttpUrl(raw);
-  if (url === null) reject(BROWSER_RULES.ORIGIN_NOT_ALLOWED);
-  if (!isAllowedLiveUrl(url, allowedOrigins)) {
+  if (url === null || !isAllowedLiveUrl(url, allowedOrigins)) {
     reject(BROWSER_RULES.ORIGIN_NOT_ALLOWED);
   }
 }
@@ -156,14 +167,27 @@ function collectStrings(value, result, seen = new Set(), depth = 0) {
     result.push(value);
     return;
   }
-  if (depth > 20 || value === null || typeof value !== "object") return;
-  if (seen.has(value)) return;
+  if (depth > 20 || value === null || typeof value !== "object" || seen.has(value)) return;
   seen.add(value);
   if (Array.isArray(value)) {
     for (const item of value) collectStrings(item, result, seen, depth + 1);
     return;
   }
   for (const item of Object.values(value)) collectStrings(item, result, seen, depth + 1);
+}
+
+function hasFileDestination(value, seen = new Set(), depth = 0) {
+  if (depth > 20 || value === null || typeof value !== "object" || seen.has(value)) return false;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.some((item) => hasFileDestination(item, seen, depth + 1));
+  }
+  for (const [key, nested] of Object.entries(value)) {
+    const tokens = normalizeIdentifier(key).split("_").filter(Boolean);
+    if (tokens.some((token) => DESTINATION_TOKENS.has(token))) return true;
+    if (hasFileDestination(nested, seen, depth + 1)) return true;
+  }
+  return false;
 }
 
 function checkInputStrings(input, allowedOrigins) {
@@ -179,9 +203,7 @@ function checkInputStrings(input, allowedOrigins) {
       }
     }
     NON_HTTP_SCHEME_PATTERN.lastIndex = 0;
-    if (NON_HTTP_SCHEME_PATTERN.test(value)) {
-      reject(BROWSER_RULES.SCRIPT_ORIGIN);
-    }
+    if (NON_HTTP_SCHEME_PATTERN.test(value)) reject(BROWSER_RULES.SCRIPT_ORIGIN);
   }
 }
 
@@ -189,34 +211,15 @@ function checkLiveBrowser(event, tool, allowedOrigins, trustedLive) {
   if (trustedLive !== true || event.agent !== LIVE_AGENT) {
     reject(BROWSER_RULES.AGENT_NOT_ALLOWED);
   }
-  if (!LIVE_BROWSER_TOOLS.has(tool)) {
-    reject(BROWSER_RULES.TOOL_NOT_ALLOWED);
-  }
+  if (!LIVE_BROWSER_TOOLS.has(tool)) reject(BROWSER_RULES.TOOL_NOT_ALLOWED);
   const input = isRecord(event.input) ? event.input : {};
+  if (hasFileDestination(input)) reject(BROWSER_RULES.TOOL_NOT_ALLOWED);
   if (tool === "navigate_page") {
     validateNavigationUrl(input.url, allowedOrigins);
   } else if (tool === "new_page" && input.url !== undefined) {
     validateNavigationUrl(input.url, allowedOrigins);
   }
   checkInputStrings(input, allowedOrigins);
-}
-
-function isLocalHostname(hostname) {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  if (host === "localhost" || host.endsWith(".localhost")) return true;
-  if (host.endsWith(".local") || host.endsWith(".internal")) return true;
-  if (host === "host.docker.internal" || host === "host.containers.internal") return true;
-  if (host === "::1" || host === "::" || host === "0.0.0.0") return true;
-  if (/^(?:f[cd][0-9a-f]{0,2}|fe[89ab][0-9a-f]):/.test(host)) return true;
-  if (/^::ffff:/.test(host)) return true;
-  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return false;
-  const octets = host.split(".").map(Number);
-  if (octets.some((octet) => octet < 0 || octet > 255)) return false;
-  if (octets[0] === 127 || octets[0] === 0 || octets[0] === 10) return true;
-  if (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) return true;
-  if (octets[0] === 192 && octets[1] === 168) return true;
-  if (octets[0] === 169 && octets[1] === 254) return true;
-  return octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127;
 }
 
 function containsLocalUrl(code) {
@@ -237,36 +240,13 @@ function containsLocalUrl(code) {
   return BARE_LOCAL_HOST_PATTERN.test(code);
 }
 
-function containsProtectedAccess(code) {
-  return (
-    PROTECTED_SEGMENT.test(code)
-    || PROTECTED_DATABASE.test(code)
-    || PROTECTED_SQLITE.test(code)
-    || PROTECTED_ENV.test(code)
-    || PROTECTED_SECRET_FILE.test(code)
-    || PROTECTED_CONFIG.test(code)
-  );
-}
-
-function checkCodeMode(event, code, trustedLive) {
+function checkCodeMode(event, code) {
+  if (event.agent === LIVE_AGENT) reject(BROWSER_RULES.AGENT_NOT_ALLOWED);
   const compact = code.toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (compact.includes("chromedevtools")) {
+  if (compact.includes("chromedevtools") || compact.includes("livechrome")) {
     reject(BROWSER_RULES.AGENT_NOT_ALLOWED);
   }
-  const referencesLiveBrowser = compact.includes("livechrome");
-  const trustedLiveAgent = trustedLive === true && event.agent === LIVE_AGENT;
-  if (referencesLiveBrowser && !trustedLiveAgent) {
-    reject(BROWSER_RULES.AGENT_NOT_ALLOWED);
-  }
-  if (containsProtectedAccess(code)) {
-    reject(BROWSER_RULES.CODE_PROTECTED);
-  }
-  if (containsLocalUrl(code)) {
-    const allowedNestedBrowserCall = trustedLiveAgent
-      && referencesLiveBrowser
-      && !RAW_NETWORK_PATTERN.test(code);
-    if (!allowedNestedBrowserCall) reject(BROWSER_RULES.CODE_ORIGIN);
-  }
+  if (containsLocalUrl(code)) reject(BROWSER_RULES.CODE_ORIGIN);
 }
 
 /**
@@ -283,9 +263,8 @@ export function checkBrowser(event, liveOrigins, trustedLive = false) {
     checkLiveBrowser(event, parsed.tool, allowedOrigins, trustedLive);
     return true;
   }
-  const normalized = normalizeToolName(event.tool);
-  if (!CODE_MODE_TOOLS.has(normalized)) return false;
+  if (!CODE_MODE_TOOLS.has(normalizeIdentifier(event.tool))) return false;
   if (!isRecord(event.input) || typeof event.input.code !== "string") return false;
-  checkCodeMode(event, event.input.code, trustedLive);
+  checkCodeMode(event, event.input.code);
   return false;
 }
