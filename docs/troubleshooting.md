@@ -2,8 +2,9 @@
 
 ## Configuration and loading
 
-* `GUARDRAILS_CONFIG_INVALID:` with no suffix means the file could not be read or parsed, or a file-level validation failed. Check that the nearest `.opencode/guardrails.json` exists and is strict JSON with `"version": 1`.
-* A suffix such as `/shell/enabled` identifies the invalid field as a JSON Pointer. Check spelling, type and supported keys against the schema shipped with the pinned plugin. Preset overrides are validated after merging.
+* Rejection messages start with the rule ID, followed by `: ` and one short cause sentence. Match tooling on the rule-ID prefix before the first `: `. The explanation never echoes values from the rejected call.
+* `GUARDRAILS_CONFIG_INVALID:` with an empty pointer means the file could not be read or parsed, or a file-level validation failed. Check that the nearest `.opencode/guardrails.json` exists and is strict JSON with `"version": 1`.
+* A pointer suffix such as `/shell/enabled` identifies the invalid field as a JSON Pointer. Check spelling, type and supported keys against the schema shipped with the pinned plugin. Preset overrides are validated after merging.
 * `GUARDRAILS_ROOT_MISSING` means OpenCode did not provide a usable project directory to setup.
 * After correcting the file, reload or restart OpenCode: active hooks retain their original snapshot, including an invalid one. Confirm the plugin actually loaded; an absent plugin does not reject tool calls. Check submodule initialization and the project-plugin loader location.
 * An unexpected root may be caused by a nearer ancestor configuration. The search continues past Git boundaries.

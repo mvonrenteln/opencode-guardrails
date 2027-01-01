@@ -1,5 +1,6 @@
 import { lstatSync, readlinkSync } from "node:fs";
 import { basename, isAbsolute, resolve, sep } from "node:path";
+import { ruleError } from "../errors.mjs";
 import { globToRegExp } from "../glob.mjs";
 import { isLocalHostname, normalizeHost } from "./local-host.mjs";
 
@@ -11,8 +12,8 @@ export const PRIVACY_RULES = Object.freeze({
   localHttp: "PRIVACY_LOCAL_HTTP",
 });
 
-function fail(rule) {
-  throw new Error(rule);
+function fail(rule, detail) {
+  throw ruleError(rule, detail);
 }
 
 function asArray(value) {

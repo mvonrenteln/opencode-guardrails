@@ -1,3 +1,5 @@
+import { ruleError } from "./errors.mjs";
+
 function escapeRegexCharacter(character) {
   return character.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -14,7 +16,7 @@ function escapeCharacterClassCharacter(character) {
  */
 export function globToRegExp(pattern) {
   if (typeof pattern !== "string" || pattern.length === 0) {
-    throw new Error("INVALID_GLOB");
+    throw ruleError("INVALID_GLOB");
   }
 
   let source = "^";
@@ -23,7 +25,7 @@ export function globToRegExp(pattern) {
 
     if (character === "\\") {
       index += 1;
-      if (index >= pattern.length) throw new Error("INVALID_GLOB");
+      if (index >= pattern.length) throw ruleError("INVALID_GLOB");
       source += escapeRegexCharacter(pattern[index]);
       continue;
     }
@@ -65,7 +67,7 @@ export function globToRegExp(pattern) {
         }
         if (member === "\\") {
           cursor += 1;
-          if (cursor >= pattern.length) throw new Error("INVALID_GLOB");
+          if (cursor >= pattern.length) throw ruleError("INVALID_GLOB");
           content += escapeCharacterClassCharacter(pattern[cursor]);
           continue;
         }
@@ -79,7 +81,7 @@ export function globToRegExp(pattern) {
         }
         content += member;
       }
-      if (!closed || content.length === 0) throw new Error("INVALID_GLOB");
+      if (!closed || content.length === 0) throw ruleError("INVALID_GLOB");
       source += `[${negation}${content}]`;
       index = cursor;
       continue;
@@ -92,6 +94,6 @@ export function globToRegExp(pattern) {
   try {
     return new RegExp(source, "i");
   } catch {
-    throw new Error("INVALID_GLOB");
+    throw ruleError("INVALID_GLOB");
   }
 }

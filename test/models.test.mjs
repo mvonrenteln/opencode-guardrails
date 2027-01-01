@@ -24,8 +24,8 @@ function binding(overrides = {}) {
 
 function assertModelBinding(error) {
   assert.ok(error instanceof Error);
-  assert.equal(error.message, MODEL_RULES.binding);
-  assert.equal(error.message, "PRIVACY_MODEL_BINDING");
+  assert.ok(error.message.startsWith(`${MODEL_RULES.binding}: `));
+  assert.ok(error.message.startsWith("PRIVACY_MODEL_BINDING: "));
   return true;
 }
 
