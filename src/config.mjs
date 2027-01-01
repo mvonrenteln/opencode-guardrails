@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { posix, resolve, win32 } from "node:path";
 import { globToRegExp } from "./glob.mjs";
-import { PRESETS } from "./presets.mjs";
+import { FALLBACK, PRESETS } from "./presets.mjs";
 
 export const CONFIG_ERROR_PREFIX = "GUARDRAILS_CONFIG_INVALID:";
 export const DEFAULT_CONFIG_PATH = ".opencode/guardrails.json";
@@ -830,5 +830,14 @@ export function resolveConfig(root, options) {
 }
 
 export const loadConfig = resolveConfig;
+
+// Validated at module load like the presets, so a broken project configuration
+// can always degrade to a working guardrail state instead of rejecting every
+// tool call (which once deadlocked repair work).
+const FALLBACK_CONFIG = validateConfig(FALLBACK);
+
+export function loadFallbackConfig() {
+  return FALLBACK_CONFIG;
+}
 
 validatePresets();

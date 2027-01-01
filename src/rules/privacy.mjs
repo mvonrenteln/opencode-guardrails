@@ -1,6 +1,6 @@
 import { lstatSync, readlinkSync } from "node:fs";
 import { basename, isAbsolute, resolve, sep } from "node:path";
-import { ruleError } from "../errors.mjs";
+import { failRule, ruleError } from "../errors.mjs";
 import { globToRegExp } from "../glob.mjs";
 import { isLocalHostname, normalizeHost } from "./local-host.mjs";
 
@@ -11,6 +11,11 @@ export const PRIVACY_RULES = Object.freeze({
   promptLeak: "PRIVACY_PROMPT_LEAK",
   localHttp: "PRIVACY_LOCAL_HTTP",
 });
+
+// Static call-site detail for protected-file blocks caused by shell-glob
+// overlap. The generic "file is protected" cause reads like a concrete file
+// was named, which confuses callers: the glob itself is the cause.
+const PROTECTED_FILE_GLOB_DETAIL = "shell glob may expand to a protected file";
 
 function fail(rule, detail) {
   throw ruleError(rule, detail);
@@ -244,7 +249,13 @@ function ruleForPathText(value, policy) {
 
 function shellGlobMatchesProtected(base, matchers) {
   if (isAllStars(base)) return matchers.length > 0;
+  // POSIX shell expansion never matches a leading "." with a "*" or "**"
+  // pattern unless the pattern itself starts with ".". Dotfile-anchored
+  // protected patterns cannot be hit by "*"-prefixed globs, even though the
+  // purely lexical overlap check below would consider them overlapping.
+  const globMatchesDotNames = !base.startsWith("*");
   for (const matcher of matchers) {
+    if (!globMatchesDotNames && matcher.basename.startsWith(".")) continue;
     if (globsOverlap(matcher.basename, base)) return true;
   }
   return false;
@@ -264,10 +275,13 @@ function ruleForTokenText(value, policy) {
     return PRIVACY_RULES.sensitivePath;
   }
   for (const segment of tokenSegments(text)) {
-    if (matchesBlockedFile(segment, policy.fileMatchers)) return PRIVACY_RULES.protectedFile;
+    if (matchesBlockedFile(segment, policy.fileMatchers)) {
+      if (hasMeta(segment)) failRule(PRIVACY_RULES.protectedFile, PROTECTED_FILE_GLOB_DETAIL);
+      return PRIVACY_RULES.protectedFile;
+    }
     const literal = segment.replace(/[*?{}[\]!$\\]/g, "");
     if (hasMeta(segment) && literal.length > 0 && shellGlobMatchesProtected(segment, policy.fileMatchers)) {
-      return PRIVACY_RULES.protectedFile;
+      failRule(PRIVACY_RULES.protectedFile, PROTECTED_FILE_GLOB_DETAIL);
     }
   }
   return null;
@@ -818,14 +832,13 @@ function commandName(token) {
   return basename(token.replace(/\\/g, "/")).toLowerCase().replace(/\.exe$/, "");
 }
 
-function shellGlobRule(value, policy) {
-  if (typeof value !== "string" || !hasMeta(value)) return null;
+function checkShellGlob(value, policy) {
+  if (typeof value !== "string" || !hasMeta(value)) return;
   const normalized = decodePathText(value).replace(/\\/g, "/");
   const base = normalized.split("/").pop() ?? "";
   if (base.length > 0 && shellGlobMatchesProtected(base, policy.fileMatchers)) {
-    return PRIVACY_RULES.protectedFile;
+    failRule(PRIVACY_RULES.protectedFile, PROTECTED_FILE_GLOB_DETAIL);
   }
-  return null;
 }
 
 function shellPathCandidate(token) {
@@ -1459,8 +1472,7 @@ function checkShellCommandText(command, cwd, root, depth = 0, policy) {
     const value = gitPathspecs.get(token) ?? token.value;
     const rule = ruleForTokenText(value, policy);
     if (rule) fail(rule);
-    const globRule = gitPathspecs.has(token) && !token.shellGlob ? null : shellGlobRule(value, policy);
-    if (globRule) fail(globRule);
+    if (!(gitPathspecs.has(token) && !token.shellGlob)) checkShellGlob(value, policy);
     const candidate = shellPathCandidate(value);
     const tokenCwd = tokenCwds.get(token) ?? cwd;
     if (candidate) assertSafePath(candidate, tokenCwd, 0, policy);

@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { CONFIG_ERROR_PREFIX, DEFAULT_CONFIG_PATH, loadConfig } from "./config.mjs";
+import { CONFIG_ERROR_PREFIX, DEFAULT_CONFIG_PATH, loadConfig, loadFallbackConfig } from "./config.mjs";
 import { ruleError } from "./errors.mjs";
 import { checkBrowser } from "./rules/browser.mjs";
 import { checkModels } from "./rules/models.mjs";
@@ -143,9 +143,11 @@ function createCleanup(registrations, sessions) {
 }
 
 /**
- * Snapshot configuration at setup and register both execution hooks. Invalid
- * configuration rejects every before call; this guarantee requires a loaded
- * plugin. Cleanup releases registrations and discards in-memory session state.
+ * Snapshot configuration at setup and register both execution hooks. A
+ * missing or invalid configuration degrades to the conservative built-in
+ * fallback instead of rejecting every call, so repair work (fixing the
+ * configuration, repairing Git submodules) stays possible. Cleanup releases
+ * registrations and discards in-memory session state.
  */
 const plugin = {
   id: PLUGIN_ID,
@@ -160,24 +162,19 @@ const plugin = {
       configError = normalizeConfigError(error);
     }
 
-    const registrations = [];
-
     if (configError !== null) {
-      try {
-        registrations.push(
-          await ctx.tool.hook("execute.before", () => {
-            throw new Error(configError.message);
-          }),
-        );
-        registrations.push(
-          await ctx.tool.hook("execute.after", () => {}),
-        );
-      } catch (error) {
-        await disposeRegistrations(registrations);
-        throw error;
-      }
-      return createCleanup(registrations, null);
+      // A broken configuration must not block the very tools needed to
+      // repair it: rejecting every call here once deadlocked submodule
+      // repair, because even "git submodule ..." could not run anymore.
+      // Degrade to the conservative built-in fallback and surface the
+      // configuration error instead.
+      config = loadFallbackConfig();
+      console.warn(
+        `[opencode-guardrails] ${configError.message}; enforcing built-in fallback guardrails until the configuration is fixed`,
+      );
     }
+
+    const registrations = [];
 
     const sessions = config.sessions.enabled
       ? createSessionGuard({ maxContinuations: config.sessions.maxContinuations })

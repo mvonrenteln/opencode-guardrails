@@ -63,3 +63,34 @@ export const PRESETS = deepFreeze({
 });
 
 export const PRESET_NAMES = Object.freeze(Object.keys(PRESETS));
+
+// Conservative built-in configuration for projects whose .opencode/guardrails.json
+// is missing or invalid. It keeps generic secret protection, local-HTTP blocking,
+// prompt-leak checks, and shell confinement active, and relaxes the absolute-workdir
+// requirement, so repair work (git, fixing the configuration) stays possible instead
+// of deadlocking every tool call.
+export const FALLBACK = deepFreeze({
+  version: 1,
+  sessions: DEFAULT_SESSIONS,
+  shell: {
+    ...DEFAULT_SHELL,
+    requireAbsoluteWorkdir: false,
+  },
+  commands: {
+    enabled: true,
+    packageDir: ".",
+    allowedManagers: [],
+    forbiddenManagers: [],
+    allowedScripts: [],
+    runner: null,
+  },
+  privacy: {
+    ...GENERIC_PRIVACY,
+    secrets: {
+      enabled: true,
+      protectedFiles: [".env", ".env.*", "*.pem", "*.key"],
+      tokenPatterns: true,
+    },
+  },
+  models: DISABLED_MODELS,
+});

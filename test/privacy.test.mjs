@@ -900,6 +900,46 @@ test("wildcard overlap accounts for ? wildcards without overblocking harmless pa
   assert.equal(checkPrivacy("shell", { command: "cat ?.txt" }, root, custom), undefined);
 });
 
+test("star-prefixed shell globs cannot collide with dotfile-anchored protected patterns", () => {
+  const secrets = makeConfig({ secrets: { protectedFiles: [".env", ".env.*", "*.pem", "*.key"] } });
+  // POSIX shell expansion never matches a leading "." with a "*" or "**"
+  // pattern unless the pattern itself starts with ".", so these globs cannot
+  // hit ".env"/".env.*" and must pass despite the lexical overlap.
+  assert.equal(checkPrivacy("shell", { command: "wc -l docs/*.md", workdir: root }, root, secrets), undefined);
+  assert.equal(checkPrivacy("shell", { command: "find src -name '*.jsx'", workdir: root }, root, secrets), undefined);
+  assert.equal(checkPrivacy("shell", { command: 'git log --oneline -- "*.py"', workdir: root }, root, secrets), undefined);
+  assert.equal(checkPrivacy("shell", { command: "wc -l web/src/*.tsx", workdir: root }, root, secrets), undefined);
+  assert.equal(checkPrivacy("shell", { command: "cat **.md", workdir: root }, root, secrets), undefined);
+  // Globs that can still hit protected patterns stay blocked.
+  rejects("shell", { command: "cat *.pem", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: "cat *.key", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: "cat .env*", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: "cat .env.*", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: "echo *", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+});
+
+test("protected-file glob conflicts carry the glob-specific cause", () => {
+  const secrets = makeConfig({ secrets: { protectedFiles: [".env", ".env.*", "*.pem"] } });
+  assert.throws(
+    () => checkPrivacy("shell", { command: "cat *.pem", workdir: root }, root, secrets),
+    (error) => {
+      assert.equal(
+        error.message,
+        "PRIVACY_PROTECTED_FILE: shell glob may expand to a protected file",
+      );
+      return true;
+    },
+  );
+  // Direct (non-glob) accesses keep the generic cause.
+  assert.throws(
+    () => checkPrivacy("shell", { command: "cat .env", workdir: root }, root, secrets),
+    (error) => {
+      assert.equal(error.message, "PRIVACY_PROTECTED_FILE: file is protected");
+      return true;
+    },
+  );
+});
+
 test("detects JSON-formatted credentials with quoted keys", () => {
   const neutral = { agent: "reviewer", model: "fictional-lab/imaginary-model" };
   rejects("subagent", { ...neutral, prompt: '{"token":"synthetic-only"}' }, root, PRIVACY_RULES.promptLeak);

@@ -1,6 +1,6 @@
 # opencode-guardrails
 
-A small, fail-closed guardrail plugin for OpenCode V2. It checks tool calls against a strict per-project JSON configuration and rejects clearly risky or accidental actions before the tool executes.
+A small, fail-closed guardrail plugin for OpenCode V2. It checks tool calls against a strict per-project JSON configuration and rejects clearly risky or accidental actions before the tool executes. A missing or invalid configuration degrades to conservative built-in guardrails instead of blocking every call, so repair work stays possible.
 
 In plain terms: these guardrails are a **deterministic policy helper against accidental agent mistakes**, not a sandbox, not an operating-system permission boundary, and not a security guarantee. They inspect only tool calls that pass through the registered OpenCode hooks, using known tool names and configured rules. They inspect selected package manifest script definitions but not arbitrary script files; they do not detect every shell construct or bypass technique. Code outside guarded tool calls or changes to configuration can bypass them. Use normal permissions, reviews, backups, and tests as well.
 
@@ -12,7 +12,7 @@ OpenCode tool call
         v
  execute.before hook
         |
-        +-- configuration missing/invalid? --> reject GUARDRAILS_CONFIG_INVALID:<jsonPointer>
+        +-- configuration missing/invalid? --> warn GUARDRAILS_CONFIG_INVALID:<jsonPointer>, use built-in fallback
         |
         +-- privacy enabled?          --> check known tool input      --> PRIVACY_*
         +-- shell enabled + tool=shell --> parse and check command    --> SHELL_*
@@ -30,8 +30,9 @@ OpenCode tool call
 ```mermaid
 flowchart TD
   A[OpenCode tool call] --> B{Config valid at setup?}
-  B -- no --> X[Reject before execution:<br/>GUARDRAILS_CONFIG_INVALID pointer]
+  B -- no --> X[Warn + load built-in<br/>fallback configuration]
   B -- yes --> C[execute.before]
+  X --> C
   C --> D{privacy.enabled?}
   D -- yes --> D1[checkPrivacy for known tool input]
   D -- no --> E{shell.enabled and tool is shell?}
@@ -90,8 +91,12 @@ Validation is strict and fail-closed:
 - Unknown keys, wrong types, missing or non-`1` `version`, unknown presets, invalid glob patterns, invalid URLs, and invalid `worktreeDir` values are rejected.
 - The plugin loads the configuration once during `setup` (resolving the project root from `ctx.location.directory`). Restart or reload the plugin after changing the file.
 - If the project root is unavailable, setup fails with `GUARDRAILS_ROOT_MISSING`.
-- If the configuration is missing, unreadable, malformed, or invalid, setup still registers both hooks, and `execute.before` rejects **every** tool call with `GUARDRAILS_CONFIG_INVALID:<jsonPointer>: <explanation>` (the pointer is empty for file-level errors). Error messages never include configuration or tool-input values.
+- If the configuration is missing, unreadable, malformed, or invalid, setup logs `GUARDRAILS_CONFIG_INVALID:<jsonPointer>` (the pointer is empty for file-level errors) and enforces the [built-in fallback](#built-in-fallback) configuration instead of rejecting every tool call, so repair work such as fixing the configuration or repairing Git submodules stays possible. Error messages never include configuration or tool-input values.
 - Rule violations throw the rule ID followed by one short cause sentence, for example `SHELL_INPUT_INVALID: "workdir" parameter is missing`. The rule ID remains the prefix before the first `: `, so tooling can still match on it. Explanations are static text: they never echo paths, commands, prompts, tokens, or model names from the rejected call.
+
+### Built-in fallback
+
+When the project configuration is missing or invalid, the plugin enforces a conservative built-in configuration instead of rejecting every tool call (a behavior that once deadlocked repair work, because even `git submodule ...` could not run anymore). The fallback keeps generic secret protection (`.env`, `.env.*`, `*.pem`, `*.key`), local-HTTP blocking, prompt-leak checks, subagent session guarding, and shell confinement active, forbids substitution/compound/eval/`git stash` constructs, and relaxes `requireAbsoluteWorkdir` so commands stay runnable. Project-specific protections (blocked path components, file patterns, package-manager and runner rules, model bindings, `localAccess`) come only from your configuration: fix and reload as soon as possible. The fallback is validated at module load and never reads your configuration.
 
 ### Presets and merging
 
@@ -232,7 +237,7 @@ Error messages start with the exact rule ID, followed by `: ` and a plain-langua
 
 | Rule ID | Trigger | Safe correction |
 | --- | --- | --- |
-| `GUARDRAILS_CONFIG_INVALID:<jsonPointer>` | `.opencode/guardrails.json` is missing, unreadable, malformed JSON, or violates the schema: missing/wrong `version`, unknown key, wrong type, invalid preset/glob/URL/`worktreeDir`, etc. The suffix is a JSON Pointer, or empty for file-level errors. | Fix strict JSON and the field named by the pointer. Ensure `"version": 1` is present. Never rely on the plugin running with invalid configuration; every tool call is rejected until fixed and reloaded. |
+| `GUARDRAILS_CONFIG_INVALID:<jsonPointer>` | Reported once at plugin setup (warning log, not thrown per call) when `.opencode/guardrails.json` is missing, unreadable, malformed JSON, or violates the schema: missing/wrong `version`, unknown key, wrong type, invalid preset/glob/URL/`worktreeDir`, etc. The suffix is a JSON Pointer, or empty for file-level errors. The plugin then enforces the [built-in fallback](#built-in-fallback) configuration. | Fix strict JSON and the field named by the pointer. Ensure `"version": 1` is present. Do not rely on the fallback for project-specific protections; fix the configuration and reload the plugin. |
 | `GUARDRAILS_ROOT_MISSING` | Plugin `setup` did not receive a usable project directory in `ctx.location.directory`. | Ensure OpenCode starts the plugin with a valid project root context. |
 
 ### Sessions (`subagent`)
@@ -274,7 +279,7 @@ Error messages start with the exact rule ID, followed by `: ` and a plain-langua
 | Rule ID | Trigger | Safe correction |
 | --- | --- | --- |
 | `PRIVACY_SENSITIVE_PATH` | A path component in `blockedPathComponents` appears in a read/grep/glob/patch/shell/webfetch `file:`/subagent path or shell token, including through symlinks or traversal after symlink resolution. | Do not access or mention those locations. Use paths outside blocked components or neutral placeholders. Only change `blockedPathComponents` if that location is genuinely safe to expose. |
-| `PRIVACY_PROTECTED_FILE` | A filename/path matches `blockedFilePatterns` or `secrets.protectedFiles` (including symlink aliases and shell wildcards; patch targets and grep includes). | Avoid reading, editing, grepping, or printing the protected file; work on a non-protected file. Adjust `blockedFilePatterns`/`secrets.protectedFiles` only when intentional. |
+| `PRIVACY_PROTECTED_FILE` | A filename/path matches `blockedFilePatterns` or `secrets.protectedFiles` (including symlink aliases and shell wildcards; patch targets and grep includes). Shell globs that can overlap a protected pattern report the cause `shell glob may expand to a protected file`; `*`/`**`-prefixed globs never collide with dotfile-anchored patterns such as `.env.*`, because shell expansion does not match leading dots. | Avoid reading, editing, grepping, or printing the protected file; work on a non-protected file. Adjust `blockedFilePatterns`/`secrets.protectedFiles` only when intentional. |
 | `PRIVACY_BROAD_SEARCH` | A root-wide search or glob is attempted while `broadSearchFromRoot` is true: bare `grep`/`rg`, root path, root listing glob (`**/*`, `*`), recursive root `grep`/`find`/`tree`/`du`/`ls`, traversal glob, or invalid glob fallback. | Scope the search to a specific safe subdirectory (for example `src/**/*.jsx`) or add an explicit path. Set `broadSearchFromRoot: false` only if broad searches are intended. |
 | `PRIVACY_PROMPT_LEAK` | A subagent prompt field (prompt/instructions/message/task/description/text/content) contains a protected path with a non-placeholder segment, a blocked-file path, a 16–22 digit numeric ID, a matching credential token (when `secrets.tokenPatterns` is on), a timestamped log line, a bracketed log level, or an HTTP request line. | Keep prompts clean and synthetic: use placeholders such as `<item>`, `{id}`, `private-data/{item}/...`; do not paste real IDs, credentials, or log lines. State rules without naming a protected location, or disable `promptLeak.enabled`/adjust lists if intentional. |
 | `PRIVACY_LOCAL_HTTP` | A webfetch URL or shell `curl`/`wget` target has a hostname or address literal classified as localhost, `*.localhost`, `*.local`, `*.internal`, a Docker host alias, or a loopback/private/link-local/CGNAT address, and its exact origin is not in `localHttp.allowedOrigins`, while `localHttp.enabled` is true. No DNS lookup is performed. | Use an external URL, add the exact HTTP(S) origin (scheme + host + port, no path/query/fragment/credentials) to `localHttp.allowedOrigins`, or set `localHttp.enabled: false` if local HTTP is intentionally allowed. |
@@ -289,7 +294,7 @@ Run the unit tests with Node 24 or newer (the package declares `node >= 22`):
 node --test
 ```
 
-`npm test` runs the same command. The tests cover configuration validation and presets, the plugin lifecycle and fail-closed hooks, session continuation bindings, model bindings, shell parsing and policy toggles, and privacy checks (including symlink and prompt cases).
+`npm test` runs the same command. The tests cover configuration validation and presets, the plugin lifecycle and fallback degradation on invalid configuration, session continuation bindings, model bindings, shell parsing and policy toggles, and privacy checks (including symlink, prompt, and shell-glob/dotfile cases).
 
 A Node smoke test is available as:
 
