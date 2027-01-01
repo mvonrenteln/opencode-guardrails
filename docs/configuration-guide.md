@@ -26,8 +26,32 @@ The plugin searches upward from OpenCode's `location.directory` for the nearest 
 | `commands` | Enabled; `packageDir: "."`; manager, forbidden-manager and allowed-script lists empty; `runner: null`. An empty allowlist does not grant package-manager commands. |
 | `privacy` | Enabled; blocked path components and file patterns empty; broad root search blocked; local HTTP protection enabled with no allowed origins; secrets and prompt-leak checks enabled, with no extra protected files and token patterns enabled. |
 | `models` | Disabled; bindings empty. |
+| `localAccess` | Absent (`config.localAccess` is `undefined`); presence enables an explicit local-access block. |
 
 These are not a complete security policy: in particular, no project-specific paths are protected by the empty lists. Review all rules for your environment. The schema describes field types; runtime validation remains authoritative.
+
+## Local access
+
+An optional top-level `localAccess` object declares explicit local model, service and log locations. Presence enables the block; omitting it leaves `config.localAccess` undefined and preserves existing configurations. When present, all four keys are required and nonempty:
+
+```json
+{
+  "version": 1,
+  "localAccess": {
+    "models": ["local-provider/model-a"],
+    "baseURL": "http://127.0.0.1:1234/v1",
+    "logRoots": ["/tmp/opencode/logs"],
+    "liveOrigins": ["http://127.0.0.1:5173"]
+  }
+}
+```
+
+- `models`: exact `provider/model` strings without whitespace or wildcards.
+- `baseURL`: plain `http://` loopback literal (`127.0.0.0/8` or `[::1]`) with an explicit valid port, no credentials, query or fragment, and an optional `/v1` endpoint.
+- `logRoots`: absolute POSIX directories without traversal, wildcards, unsafe encodings or protected file names.
+- `liveOrigins`: exact loopback `http://` origins with explicit ports and no credentials, path, query or fragment.
+
+`localAccess` cannot be combined with weakened privacy protections: `privacy.enabled: false`, `privacy.promptLeak.enabled: false` (prompt-leak checks off), `privacy.localHttp.enabled: false` (local HTTP protection off), or a non-empty `privacy.localHttp.allowedOrigins` list are all rejected. Runtime validation rejects any missing, empty, unknown or malformed field with a pointer-only `GUARDRAILS_CONFIG_INVALID` error. The block is validated and frozen policy metadata for consumers; this plugin does not contact the URLs or read model or log contents.
 
 ## Adjust deliberately
 

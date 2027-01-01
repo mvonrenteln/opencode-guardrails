@@ -19,6 +19,7 @@ const TOP_LEVEL_KEYS = new Set([
   "commands",
   "privacy",
   "models",
+  "localAccess",
 ]);
 
 const RESOLVED_TOP_LEVEL_KEYS = new Set([
@@ -28,6 +29,7 @@ const RESOLVED_TOP_LEVEL_KEYS = new Set([
   "commands",
   "privacy",
   "models",
+  "localAccess",
 ]);
 
 const GROUP_KEYS = {
@@ -71,6 +73,14 @@ const LOCAL_HTTP_KEYS = new Set(["enabled", "allowedOrigins"]);
 const SECRETS_KEYS = new Set(["enabled", "protectedFiles", "tokenPatterns"]);
 const PROMPT_LEAK_KEYS = new Set(["enabled"]);
 const BINDING_KEYS = new Set(["match", "allowedModels", "baseUrl"]);
+const LOCAL_ACCESS_KEYS = new Set(["models", "baseURL", "logRoots", "liveOrigins"]);
+
+const LOCAL_MODEL_SEGMENT = "[^\\s/*?\\[\\]{}\\\\]+";
+const LOCAL_MODEL_RE = new RegExp(`^${LOCAL_MODEL_SEGMENT}/${LOCAL_MODEL_SEGMENT}$`);
+const PROTECTED_LOG_ROOT_RE =
+  /(?:\.db(?:-(?:wal|shm|journal))?|\.sqlite3?(?:-(?:wal|shm|journal))?|\.env(?:\.[^/]*)?|\.pem|\.key|\.p12|\.pfx|\.kdbx|\.netrc|credentials?(?:\.[^/]*)?|secrets?(?:\.[^/]*)?|passwd|password|id_rsa|id_ed25519)$/;
+const BASE_URL_PATHS = new Set(["", "/", "/v1", "/v1/"]);
+const LIVE_ORIGIN_PATHS = new Set(["", "/"]);
 
 function fail(pointer) {
   throw new Error(`${CONFIG_ERROR_PREFIX}${pointer}`);
@@ -282,6 +292,87 @@ function normalizeOrigins(value, pointer) {
     result.push(normalizeOrigin(value[index], joinPointer(pointer, index)));
   }
   return result;
+}
+
+function isLoopbackIPv4(host) {
+  const match = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/.exec(
+    host,
+  );
+  if (!match) return false;
+  for (let index = 1; index <= 4; index += 1) {
+    if (Number(match[index]) > 255) return false;
+  }
+  return Number(match[1]) === 127;
+}
+
+function normalizeLoopbackUrl(value, pointer, allowedPaths) {
+  const text = expectNonEmptyString(value, pointer);
+  if (text !== text.trim()) fail(pointer);
+  if (/[\u0000-\u0020\u007f\\?#@%]/.test(text)) fail(pointer);
+  if (!/^http:\/\//i.test(text)) fail(pointer);
+  const remainder = text.slice("http://".length);
+  if (remainder.length === 0) fail(pointer);
+  const slashIndex = remainder.indexOf("/");
+  const authority = slashIndex === -1 ? remainder : remainder.slice(0, slashIndex);
+  const rawPath = slashIndex === -1 ? "" : remainder.slice(slashIndex);
+  if (authority.length === 0) fail(pointer);
+  let portText;
+  if (authority.startsWith("[")) {
+    const match = /^\[[0-9A-Fa-f:.]+\]:([0-9]+)$/.exec(authority);
+    if (!match) fail(pointer);
+    portText = match[1];
+  } else {
+    const match = /^([^:]+):([0-9]+)$/.exec(authority);
+    if (!match) fail(pointer);
+    if (!isLoopbackIPv4(match[1])) fail(pointer);
+    portText = match[2];
+  }
+  if (!/^[1-9]\d{0,4}$/.test(portText)) fail(pointer);
+  const port = Number(portText);
+  if (port > 65535) fail(pointer);
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    fail(pointer);
+  }
+  if (
+    url.protocol !== "http:" ||
+    url.username.length > 0 ||
+    url.password.length > 0 ||
+    url.search.length > 0 ||
+    url.hash.length > 0
+  ) {
+    fail(pointer);
+  }
+  if (authority.startsWith("[")) {
+    if (url.hostname !== "[::1]") fail(pointer);
+  } else if (url.hostname !== authority.slice(0, authority.lastIndexOf(":"))) {
+    fail(pointer);
+  }
+  if (!allowedPaths.has(rawPath)) fail(pointer);
+  return text;
+}
+
+function normalizeLogRoot(value, pointer) {
+  const text = expectNonEmptyString(value, pointer);
+  if (text !== text.trim()) fail(pointer);
+  if (/[\u0000-\u001f\u007f\\]/.test(text)) fail(pointer);
+  if (!text.startsWith("/") || text.startsWith("//")) fail(pointer);
+  if (/%(?:2e|2f|5c)/i.test(text)) fail(pointer);
+  if (/[*?\[\]{}(!]/.test(text)) fail(pointer);
+  const trimmed = text.endsWith("/") ? text.slice(0, -1) : text;
+  if (trimmed.length === 0) fail(pointer);
+  const segments = trimmed.split("/").slice(1);
+  if (
+    segments.length === 0 ||
+    segments.some((segment) => segment === "" || segment === "." || segment === "..")
+  ) {
+    fail(pointer);
+  }
+  const basename = segments[segments.length - 1].toLowerCase();
+  if (PROTECTED_LOG_ROOT_RE.test(basename)) fail(pointer);
+  return text;
 }
 
 function normalizeBaseUrl(value, pointer) {
@@ -594,19 +685,77 @@ function normalizeModels(raw = MISSING) {
   return { enabled, bindings };
 }
 
+function normalizeLocalAccess(raw) {
+  expectObject(raw, "/localAccess");
+  checkKeys(raw, LOCAL_ACCESS_KEYS, "/localAccess");
+
+  const modelsRaw = getField(raw, "models");
+  if (modelsRaw === MISSING) fail("/localAccess/models");
+  if (!Array.isArray(modelsRaw) || modelsRaw.length === 0) fail("/localAccess/models");
+  const models = [];
+  for (let index = 0; index < modelsRaw.length; index += 1) {
+    const pointer = joinPointer("/localAccess/models", index);
+    const model = expectNonEmptyString(modelsRaw[index], pointer);
+    if (model !== model.trim() || !LOCAL_MODEL_RE.test(model)) fail(pointer);
+    models.push(model);
+  }
+
+  const baseURLRaw = getField(raw, "baseURL");
+  if (baseURLRaw === MISSING) fail("/localAccess/baseURL");
+  const baseURL = normalizeLoopbackUrl(baseURLRaw, "/localAccess/baseURL", BASE_URL_PATHS);
+
+  const logRootsRaw = getField(raw, "logRoots");
+  if (logRootsRaw === MISSING) fail("/localAccess/logRoots");
+  if (!Array.isArray(logRootsRaw) || logRootsRaw.length === 0) fail("/localAccess/logRoots");
+  const logRoots = [];
+  for (let index = 0; index < logRootsRaw.length; index += 1) {
+    logRoots.push(normalizeLogRoot(logRootsRaw[index], joinPointer("/localAccess/logRoots", index)));
+  }
+
+  const liveOriginsRaw = getField(raw, "liveOrigins");
+  if (liveOriginsRaw === MISSING) fail("/localAccess/liveOrigins");
+  if (!Array.isArray(liveOriginsRaw) || liveOriginsRaw.length === 0) {
+    fail("/localAccess/liveOrigins");
+  }
+  const liveOrigins = [];
+  for (let index = 0; index < liveOriginsRaw.length; index += 1) {
+    liveOrigins.push(
+      normalizeLoopbackUrl(
+        liveOriginsRaw[index],
+        joinPointer("/localAccess/liveOrigins", index),
+        LIVE_ORIGIN_PATHS,
+      ),
+    );
+  }
+
+  return { models, baseURL, logRoots, liveOrigins };
+}
+
 function normalizeResolved(raw) {
   expectObject(raw, "");
   if (raw.version !== 1) fail("/version");
   checkKeys(raw, RESOLVED_TOP_LEVEL_KEYS, "");
 
-  return deepFreeze({
+  const privacy = normalizePrivacy(getField(raw, "privacy"));
+  const localAccessRaw = getField(raw, "localAccess");
+  const localAccess = localAccessRaw === MISSING ? null : normalizeLocalAccess(localAccessRaw);
+  if (localAccess !== null && !privacy.enabled) fail("/privacy/enabled");
+  if (localAccess !== null && !privacy.promptLeak.enabled) fail("/privacy/promptLeak/enabled");
+  if (localAccess !== null && !privacy.localHttp.enabled) fail("/privacy/localHttp/enabled");
+  if (localAccess !== null && privacy.localHttp.allowedOrigins.length > 0) {
+    fail("/privacy/localHttp/allowedOrigins");
+  }
+
+  const resolved = {
     version: 1,
     sessions: normalizeSessions(getField(raw, "sessions")),
     shell: normalizeShell(getField(raw, "shell")),
     commands: normalizeCommands(getField(raw, "commands")),
-    privacy: normalizePrivacy(getField(raw, "privacy")),
+    privacy,
     models: normalizeModels(getField(raw, "models")),
-  });
+  };
+  if (localAccess !== null) setOwn(resolved, "localAccess", localAccess);
+  return deepFreeze(resolved);
 }
 
 function validatePresets() {
