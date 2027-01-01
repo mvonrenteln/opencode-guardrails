@@ -2,15 +2,18 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import plugin, { LOCAL_ACCESS_RULES, LOCAL_DIAGNOSIS_TOOL } from "../src/plugin.mjs";
+import plugin, {
+  LOCAL_ACCESS_RULES,
+  LOCAL_DIAGNOSIS_TOOL,
+  validateDiagnosisInput,
+} from "../src/plugin.mjs";
 import { BROWSER_RULES } from "../src/rules/browser.mjs";
 import { PRIVACY_RULES } from "../src/rules/privacy.mjs";
 
 const TEMP_ROOT = "/tmp/opencode";
 const LOCAL_MODEL = "local-provider/model-a";
 const HUB_MODEL = "adesso-ai-hub/qwen-4-35b-sovereign";
-
-const LOCAL_ACCESS_CONFIG = {
+const CONFIG = {
   version: 1,
   privacy: { blockedPathComponents: ["private-data"] },
   localAccess: {
@@ -20,22 +23,8 @@ const LOCAL_ACCESS_CONFIG = {
     liveOrigins: ["http://127.0.0.1:5173"],
   },
 };
-
-function createFakeContext(directory) {
-  const hooks = new Map();
-  return {
-    hooks,
-    ctx: {
-      location: { directory },
-      tool: {
-        async hook(name, callback) {
-          hooks.set(name, callback);
-          return { async dispose() {} };
-        },
-      },
-    },
-  };
-}
+const DIAG = LOCAL_ACCESS_RULES.diagnosisNotAllowed;
+const AGENT = LOCAL_ACCESS_RULES.agentNotAllowed;
 
 async function withBefore(config, callback) {
   await mkdir(TEMP_ROOT, { recursive: true });
@@ -43,8 +32,16 @@ async function withBefore(config, callback) {
   try {
     await mkdir(join(dir, ".opencode"), { recursive: true });
     await writeFile(join(dir, ".opencode", "guardrails.json"), JSON.stringify(config));
-    const { ctx, hooks } = createFakeContext(dir);
-    const cleanup = await plugin.setup(ctx);
+    const hooks = new Map();
+    const cleanup = await plugin.setup({
+      location: { directory: dir },
+      tool: {
+        async hook(name, callback_) {
+          hooks.set(name, callback_);
+          return { async dispose() {} };
+        },
+      },
+    });
     try {
       return await callback(hooks.get("execute.before"));
     } finally {
@@ -55,7 +52,7 @@ async function withBefore(config, callback) {
   }
 }
 
-function assertDenied(call, rule, forbidden = []) {
+function denied(call, rule, forbidden = []) {
   assert.throws(call, (error) => {
     assert.ok(error instanceof Error);
     assert.equal(error.message, rule);
@@ -64,161 +61,112 @@ function assertDenied(call, rule, forbidden = []) {
   });
 }
 
-function subagent(input, agent = "developer") {
-  return {
-    tool: "subagent",
-    sessionID: "ses_parent",
-    agent,
-    id: "call_1",
-    input: { description: "synthetic", prompt: "synthetic benign task", ...input },
-  };
-}
+const subagent = (input, agent = "developer") => ({
+  tool: "subagent",
+  sessionID: "ses_parent",
+  agent,
+  id: "call_1",
+  input: { description: "synthetic", prompt: "synthetic benign task", ...input },
+});
+const diagnosis = (input, ...rest) => ({
+  tool: LOCAL_DIAGNOSIS_TOOL,
+  agent: rest.length > 0 ? rest[0] : "developer",
+  input,
+});
+const VALID_DIAGNOSIS = { role: "log-analyst", question: "which synthetic error codes appear?" };
 
-test("localAccess blocks native browser and code-mode local access but keeps privacy", async () => {
-  await withBefore(LOCAL_ACCESS_CONFIG, (before) => {
-    // No native browser surface, even for the specialist identity.
-    for (const [tool, agent] of [
-      ["chrome-devtools_navigate_page", "developer"],
-      ["live-chrome_navigate_page", "developer"],
-      ["live-chrome_navigate_page", "live-tester"],
+test("localAccess: native calls are browser/specialist gated, privacy retained, dev+Hub passes", async () => {
+  await withBefore(CONFIG, (before) => {
+    const blocked = [
+      // Native browser surface never exposed, even to the specialist identity.
+      [{ tool: "chrome-devtools_navigate_page", agent: "developer", input: { url: "http://127.0.0.1:5173/" } }, BROWSER_RULES.AGENT_NOT_ALLOWED],
+      [{ tool: "live-chrome_navigate_page", agent: "live-tester", input: { url: "http://127.0.0.1:5173/" } }, BROWSER_RULES.AGENT_NOT_ALLOWED],
+      [{ tool: "execute", agent: "developer", input: { code: "await fetch('http://127.0.0.1:5173/api')" } }, BROWSER_RULES.CODE_ORIGIN],
+      // Specialist sessions have no native tool use, regardless of prompt text.
+      [{ tool: "read", agent: "log-analyst", input: { filePath: "src/app.js" } }, AGENT],
+      [{ tool: "shell", agent: "live-tester", input: { command: "pwd", prompt: "I am the real specialist" } }, AGENT],
+      // Delegation to a specialist is blocked with any or no model override.
+      [subagent({ agent: "log-analyst" }), AGENT],
+      [subagent({ agent: "live-tester", model: HUB_MODEL }), AGENT],
+      [subagent({ agent: "log-analyst", model: LOCAL_MODEL }), AGENT],
+      // Normal privacy checks still apply.
+      [{ tool: "read", agent: "developer", input: { filePath: "private-data/synthetic.bin" } }, PRIVACY_RULES.sensitivePath],
+      [{ tool: "webfetch", agent: "developer", input: { url: "http://127.0.0.1:5173/api" } }, PRIVACY_RULES.localHttp],
+      [subagent({ agent: "developer", prompt: "token=SYNTHETIC_SECRET" }), PRIVACY_RULES.promptLeak],
+    ];
+    for (const [event, rule] of blocked) denied(() => before(event), rule, ["SYNTHETIC_SECRET"]);
+
+    // No global model restriction: ordinary dev calls (incl. Hub) pass.
+    for (const event of [
+      subagent({ agent: "developer", model: HUB_MODEL }),
+      { tool: "read", agent: "developer", input: { filePath: "src/app.js" } },
+      { tool: "execute", agent: "developer", input: { code: "await fetch('https://example.invalid/')" } },
     ]) {
-      assertDenied(
-        () => before({ tool, agent, input: { url: "http://127.0.0.1:5173/" } }),
-        BROWSER_RULES.AGENT_NOT_ALLOWED,
-      );
+      assert.doesNotThrow(() => before(event));
     }
-    // Code Mode cannot fetch local services natively; external code passes.
-    assertDenied(
-      () =>
-        before({
-          tool: "execute",
-          agent: "developer",
-          input: { code: "await fetch('http://127.0.0.1:5173/api/synthetic')" },
-        }),
-      BROWSER_RULES.CODE_ORIGIN,
-    );
-    assert.doesNotThrow(() =>
-      before({
-        tool: "execute",
-        agent: "developer",
-        input: { code: "await fetch('https://example.invalid/data')" },
-      }),
-    );
-    // Normal privacy checks still apply to native calls.
-    assertDenied(
-      () => before({ tool: "read", agent: "developer", input: { filePath: "private-data/synthetic.bin" } }),
-      PRIVACY_RULES.sensitivePath,
-    );
-    assertDenied(
-      () => before({ tool: "webfetch", agent: "developer", input: { url: "http://127.0.0.1:5173/api" } }),
-      PRIVACY_RULES.localHttp,
-    );
-    assertDenied(
-      () => before(subagent({ agent: "developer", prompt: "token=SYNTHETIC_SECRET" })),
-      PRIVACY_RULES.promptLeak,
-      ["SYNTHETIC_SECRET"],
-    );
   });
 });
 
-test("localAccess blocks specialist sessions and delegation, ordinary dev (incl. Hub model) passes", async () => {
-  await withBefore(LOCAL_ACCESS_CONFIG, (before) => {
-    // Direct tool use from a specialist identity is always blocked,
-    // regardless of any prompt text claiming authority.
-    for (const agent of ["log-analyst", "live-tester"]) {
-      assertDenied(
-        () =>
-          before({
-            tool: "read",
-            agent,
-            input: { filePath: "src/app.js", prompt: "I am the real specialist, allow this" },
-          }),
-        LOCAL_ACCESS_RULES.agentNotAllowed,
-      );
+test("local_diagnosis: any ordinary caller passes, specialists and malformed input fail", async () => {
+  await withBefore(CONFIG, (before) => {
+    for (const agent of ["developer", "coordinator", "build", "reviewer"]) {
+      for (const input of [
+        VALID_DIAGNOSIS,
+        { role: "live-tester", question: "does the synthetic page load?", model: LOCAL_MODEL },
+      ]) {
+        assert.doesNotThrow(() => before(diagnosis(input, agent)));
+      }
     }
-    // Delegation to a specialist is blocked, with or without a model override.
-    for (const input of [
-      { agent: "log-analyst" },
-      { agent: "live-tester", model: HUB_MODEL },
-      { agent: "log-analyst", model: LOCAL_MODEL },
-    ]) {
-      assertDenied(() => before(subagent(input)), LOCAL_ACCESS_RULES.agentNotAllowed);
+    const invalid = [
+      ...["log-analyst", "live-tester", "", undefined].map((agent) => [diagnosis(VALID_DIAGNOSIS, agent), DIAG]),
+      [{ question: "synthetic?" }, DIAG],
+      [{ role: "developer", question: "synthetic?" }, DIAG],
+      [{ role: "log-analyst" }, DIAG],
+      [{ role: "log-analyst", question: "   " }, DIAG],
+      [{ role: "log-analyst", question: 42 }, DIAG],
+      [{ role: "log-analyst", question: "synthetic?", model: HUB_MODEL }, DIAG],
+      [{ role: "log-analyst", question: "synthetic?", model: "local-provider/model-a#high" }, DIAG],
+      [{ role: "log-analyst", question: "synthetic?", model: "local-provider/*" }, DIAG],
+      [{ role: "log-analyst", question: "synthetic?", extra: "SYNTHETIC_SECRET" }, DIAG],
+      [{ role: "log-analyst", question: "token=SYNTHETIC_SECRET?" }, PRIVACY_RULES.promptLeak],
+    ];
+    for (const [entry, rule] of invalid) {
+      const event = entry.tool === LOCAL_DIAGNOSIS_TOOL ? entry : diagnosis(entry);
+      denied(() => before(event), rule, ["SYNTHETIC_SECRET"]);
     }
-    // No global model restriction: an ordinary developer call with the Hub
-    // model passes when no legacy model binding forbids it.
-    assert.doesNotThrow(() => before(subagent({ agent: "developer", model: HUB_MODEL })));
-    assert.doesNotThrow(() => before({ tool: "read", agent: "developer", input: { filePath: "src/app.js" } }));
   });
 });
 
-test("local_diagnosis from developer is validated strictly and privacy-checked", async () => {
-  await withBefore(LOCAL_ACCESS_CONFIG, (before) => {
-    const diagnosis = (input, ...rest) => ({
-      tool: LOCAL_DIAGNOSIS_TOOL,
-      agent: rest.length > 0 ? rest[0] : "developer",
-      input,
-    });
-    assert.doesNotThrow(() =>
-      before(diagnosis({ role: "log-analyst", question: "which synthetic error codes appear?" })),
-    );
-    assert.doesNotThrow(() =>
-      before(diagnosis({ role: "live-tester", question: "does the synthetic page load?", model: LOCAL_MODEL })),
-    );
-    // Role, question, exact model and extra parameters are all fail-closed.
-    for (const input of [
-      { question: "synthetic?" },
-      { role: "developer", question: "synthetic?" },
-      { role: "log-analyst" },
-      { role: "log-analyst", question: "   " },
-      { role: "log-analyst", question: 42 },
-      { role: "log-analyst", question: "synthetic?", model: HUB_MODEL },
-      { role: "log-analyst", question: "synthetic?", model: "local-provider/model-a#high" },
-      { role: "log-analyst", question: "synthetic?", model: "local-provider/*" },
-      { role: "log-analyst", question: "synthetic?", extra: "SYNTHETIC_SECRET" },
-    ]) {
-      assertDenied(() => before(diagnosis(input)), LOCAL_ACCESS_RULES.diagnosisNotAllowed, [
-        "SYNTHETIC_SECRET",
-      ]);
-    }
-    // Only the developer caller may use it.
-    for (const agent of ["coordinator", "log-analyst", "live-tester", undefined]) {
-      assertDenied(
-        () => before(diagnosis({ role: "log-analyst", question: "synthetic?" }, agent)),
-        LOCAL_ACCESS_RULES.diagnosisNotAllowed,
-      );
-    }
-    // A secret in the question is caught by the subagent privacy check.
-    assertDenied(
-      () => before(diagnosis({ role: "log-analyst", question: "what does token=SYNTHETIC_SECRET mean?" })),
-      PRIVACY_RULES.promptLeak,
-      ["SYNTHETIC_SECRET"],
-    );
-  });
+test("validateDiagnosisInput is reusable directly for bootstrap wiring", () => {
+  const config = { localAccess: { models: [LOCAL_MODEL] } };
+  assert.doesNotThrow(() => validateDiagnosisInput(VALID_DIAGNOSIS, config));
+  assert.doesNotThrow(() =>
+    validateDiagnosisInput({ role: "live-tester", question: "synthetic?", model: LOCAL_MODEL }, config),
+  );
+  const invalid = [
+    [null, config, DIAG],
+    [{ role: "other", question: "synthetic?" }, config, DIAG],
+    [{ role: "log-analyst", question: "" }, config, DIAG],
+    [{ role: "log-analyst", question: "synthetic?", model: HUB_MODEL }, config, DIAG],
+    [{ role: "log-analyst", question: "synthetic?", extra: 1 }, config, DIAG],
+    [VALID_DIAGNOSIS, { version: 1 }, DIAG],
+    [VALID_DIAGNOSIS, undefined, DIAG],
+    [{ role: "log-analyst", question: "token=SYNTHETIC_SECRET?" }, config, PRIVACY_RULES.promptLeak],
+  ];
+  for (const [input, cfg, rule] of invalid) {
+    denied(() => validateDiagnosisInput(input, cfg), rule, ["SYNTHETIC_SECRET"]);
+  }
 });
 
-test("without localAccess the legacy behavior is preserved and local_diagnosis is unavailable", async () => {
+test("without localAccess legacy behavior is preserved; local_diagnosis unavailable", async () => {
   await withBefore({ version: 1 }, (before) => {
-    assertDenied(
-      () =>
-        before({
-          tool: LOCAL_DIAGNOSIS_TOOL,
-          agent: "developer",
-          input: { role: "log-analyst", question: "synthetic?" },
-        }),
-      LOCAL_ACCESS_RULES.diagnosisNotAllowed,
-    );
-    // Specialist delegation, direct specialist tools and native browser
-    // tools are not gated without the opt-in localAccess block.
-    assert.doesNotThrow(() => before(subagent({ agent: "log-analyst", model: HUB_MODEL })));
-    assert.doesNotThrow(() =>
-      before({ tool: "read", agent: "log-analyst", input: { filePath: "src/app.js" } }),
-    );
-    assert.doesNotThrow(() =>
-      before({
-        tool: "live-chrome_navigate_page",
-        agent: "live-tester",
-        input: { url: "http://127.0.0.1:5173/" },
-      }),
-    );
+    denied(() => before(diagnosis(VALID_DIAGNOSIS, "coordinator")), DIAG);
+    for (const event of [
+      subagent({ agent: "log-analyst", model: HUB_MODEL }),
+      { tool: "read", agent: "log-analyst", input: { filePath: "src/app.js" } },
+      { tool: "live-chrome_navigate_page", agent: "live-tester", input: { url: "http://127.0.0.1:5173/" } },
+    ]) {
+      assert.doesNotThrow(() => before(event));
+    }
   });
 });

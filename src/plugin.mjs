@@ -43,21 +43,23 @@ function isSpecialistDelegation(input) {
 }
 
 /**
- * Guard for the controlled local_diagnosis tool. It is available only with
- * an opt-in localAccess block, only to the developer caller, and only with a
- * specialist role, a non-empty question, an optional exact local model and
- * no extra parameters. The question is privacy-checked as a subagent prompt
- * so secrets cannot be routed to a local model through this tool. The actual
- * tool execution (including any private browser adapter) is wired elsewhere;
- * this hook only decides whether a call may proceed.
+ * Validate one local_diagnosis input against a resolved guardrails config.
+ * Exported for reuse by the project bootstrap, which applies the same
+ * fail-closed shape check before executing the controlled tool: an opt-in
+ * localAccess block is required, the role must be a specialist role, the
+ * question must be a non-empty string, an optional model must match a
+ * configured local model exactly, and extra parameters are rejected. The
+ * question is privacy-checked as a subagent prompt so secrets cannot be
+ * routed to a local model through this tool. Invalid shapes throw
+ * LOCAL_DIAGNOSIS_NOT_ALLOWED; a leaking question throws the privacy rule.
+ * Error messages never echo input values.
  */
-function checkLocalDiagnosis(event, root, config) {
+export function validateDiagnosisInput(input, config, root = ".") {
   const deny = () => {
     throw new Error(LOCAL_ACCESS_RULES.diagnosisNotAllowed);
   };
-  if (!config.localAccess) deny();
-  if (normalizeAgentName(event?.agent) !== "developer") deny();
-  const input = event?.input;
+  const models = config?.localAccess?.models;
+  if (!Array.isArray(models)) deny();
   if (!isRecord(input)) deny();
   for (const key of Object.keys(input)) {
     if (!DIAGNOSIS_KEYS.has(key)) deny();
@@ -65,11 +67,24 @@ function checkLocalDiagnosis(event, root, config) {
   if (!isSpecialistAgent(input.role)) deny();
   if (typeof input.question !== "string" || input.question.trim().length === 0) deny();
   if ("model" in input) {
-    if (typeof input.model !== "string" || !config.localAccess.models.includes(input.model)) {
-      deny();
-    }
+    if (typeof input.model !== "string" || !models.includes(input.model)) deny();
   }
   checkPrivacy("subagent", { prompt: input.question }, root, config);
+}
+
+/**
+ * Hook guard for the controlled local_diagnosis tool. Any ordinary (named,
+ * non-specialist) caller may use it; specialist sessions and unnamed
+ * callers may not. The actual tool execution (including any private browser
+ * adapter) is wired elsewhere; this hook only decides whether a call may
+ * proceed.
+ */
+function checkLocalDiagnosis(event, root, config) {
+  const caller = normalizeAgentName(event?.agent);
+  if (!caller || SPECIALIST_AGENTS.has(caller)) {
+    throw new Error(LOCAL_ACCESS_RULES.diagnosisNotAllowed);
+  }
+  validateDiagnosisInput(event.input, config, root);
 }
 
 function resolveRoot(ctx) {
@@ -176,7 +191,7 @@ const plugin = {
             // no native raw specialist session either, so specialist tool
             // use and delegation to a specialist are denied outright; the
             // only route to a specialist role is local_diagnosis above.
-            checkBrowser(event, config.localAccess.liveOrigins, false);
+            checkBrowser(event);
             const specialistCaller = isSpecialistAgent(event.agent);
             const specialistDelegation =
               event.tool === SUBAGENT_TOOL && isSpecialistDelegation(event.input);

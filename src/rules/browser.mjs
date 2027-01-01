@@ -1,36 +1,9 @@
 export const BROWSER_RULES = Object.freeze({
   AGENT_NOT_ALLOWED: "BROWSER_AGENT_NOT_ALLOWED",
-  TOOL_NOT_ALLOWED: "BROWSER_TOOL_NOT_ALLOWED",
-  ORIGIN_NOT_ALLOWED: "BROWSER_ORIGIN_NOT_ALLOWED",
-  SCRIPT_ORIGIN: "BROWSER_SCRIPT_ORIGIN",
   CODE_ORIGIN: "BROWSER_CODE_ORIGIN",
 });
 
 const LIVE_AGENT = "live-tester";
-
-const LIVE_BROWSER_TOOLS = new Set([
-  "navigate_page",
-  "new_page",
-  "close_page",
-  "list_pages",
-  "select_page",
-  "take_snapshot",
-  "take_screenshot",
-  "click",
-  "fill",
-  "fill_form",
-  "hover",
-  "press_key",
-  "type_text",
-  "drag",
-  "wait_for",
-  "handle_dialog",
-  "resize_page",
-  "list_console_messages",
-  "get_console_message",
-  "list_network_requests",
-  "get_network_request",
-]);
 
 const CODE_MODE_TOOLS = new Set([
   "execute",
@@ -41,26 +14,8 @@ const CODE_MODE_TOOLS = new Set([
   "run_code",
 ]);
 
-const DESTINATION_TOKENS = new Set([
-  "file",
-  "path",
-  "dest",
-  "destination",
-  "dir",
-  "directory",
-  "folder",
-  "output",
-  "save",
-  "download",
-  "upload",
-  "cwd",
-  "workdir",
-]);
-
-const SHARED_NAMESPACE = /(?:^|_)(chrome_?dev_?tools)(?=_|$)/;
-const LIVE_NAMESPACE = /(?:^|_)(live_?chrome)(?=_|$)/;
+const BROWSER_NAMESPACE = /(?:^|_)(?:chrome_?dev_?tools|live_?chrome)(?=_|$)/;
 const SCHEME_URL_PATTERN = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>)\]},;]+/gi;
-const NON_HTTP_SCHEME_PATTERN = /\b(?:file|data|javascript|blob|about):[^\s"'`<>)\]},;]*/gi;
 const BARE_LOCAL_HOST_PATTERN = /(?<![A-Za-z0-9_.-])(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])(?::\d+)?(?![A-Za-z0-9_.-])/i;
 
 function isRecord(value) {
@@ -81,59 +36,6 @@ function normalizeIdentifier(value) {
     .replace(/^_+|_+$/g, "");
 }
 
-function parseBrowserTool(tool) {
-  const normalized = normalizeIdentifier(tool);
-  if (normalized.length === 0) return null;
-  for (const [kind, pattern] of [["shared", SHARED_NAMESPACE], ["live", LIVE_NAMESPACE]]) {
-    const match = pattern.exec(normalized);
-    if (match) {
-      const suffix = normalized.slice(match.index + match[0].length).replace(/^_+/, "");
-      return { kind, tool: suffix };
-    }
-  }
-  return null;
-}
-
-function normalizeOrigin(value) {
-  if (typeof value !== "string" || value.trim().length === 0) return null;
-  try {
-    const url = new URL(value.trim());
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    if (!url.hostname || url.username || url.password) return null;
-    return url.origin.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-function normalizeAllowedOrigins(liveOrigins) {
-  const values = liveOrigins instanceof Set
-    ? [...liveOrigins]
-    : Array.isArray(liveOrigins)
-      ? liveOrigins
-      : typeof liveOrigins === "string"
-        ? [liveOrigins]
-        : [];
-  const origins = new Set();
-  for (const value of values) {
-    const origin = normalizeOrigin(value);
-    if (origin !== null) origins.add(origin);
-  }
-  return origins;
-}
-
-function parseHttpUrl(value) {
-  if (typeof value !== "string" || value.trim().length === 0) return null;
-  try {
-    const url = new URL(value.trim());
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    if (!url.hostname || url.username || url.password) return null;
-    return url;
-  } catch {
-    return null;
-  }
-}
-
 function isLocalHostname(hostname) {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (host === "localhost" || host.endsWith(".localhost")) return true;
@@ -149,77 +51,6 @@ function isLocalHostname(hostname) {
   if (octets[0] === 192 && octets[1] === 168) return true;
   if (octets[0] === 169 && octets[1] === 254) return true;
   return octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127;
-}
-
-function isAllowedLiveUrl(url, allowedOrigins) {
-  return isLocalHostname(url.hostname) && allowedOrigins.has(url.origin.toLowerCase());
-}
-
-function validateNavigationUrl(raw, allowedOrigins) {
-  const url = parseHttpUrl(raw);
-  if (url === null || !isAllowedLiveUrl(url, allowedOrigins)) {
-    reject(BROWSER_RULES.ORIGIN_NOT_ALLOWED);
-  }
-}
-
-function collectStrings(value, result, seen = new Set(), depth = 0) {
-  if (typeof value === "string") {
-    result.push(value);
-    return;
-  }
-  if (depth > 20 || value === null || typeof value !== "object" || seen.has(value)) return;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (const item of value) collectStrings(item, result, seen, depth + 1);
-    return;
-  }
-  for (const item of Object.values(value)) collectStrings(item, result, seen, depth + 1);
-}
-
-function hasFileDestination(value, seen = new Set(), depth = 0) {
-  if (depth > 20 || value === null || typeof value !== "object" || seen.has(value)) return false;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    return value.some((item) => hasFileDestination(item, seen, depth + 1));
-  }
-  for (const [key, nested] of Object.entries(value)) {
-    const tokens = normalizeIdentifier(key).split("_").filter(Boolean);
-    if (tokens.some((token) => DESTINATION_TOKENS.has(token))) return true;
-    if (hasFileDestination(nested, seen, depth + 1)) return true;
-  }
-  return false;
-}
-
-function checkInputStrings(input, allowedOrigins) {
-  const strings = [];
-  collectStrings(input, strings);
-  for (const value of strings) {
-    SCHEME_URL_PATTERN.lastIndex = 0;
-    let match;
-    while ((match = SCHEME_URL_PATTERN.exec(value)) !== null) {
-      const url = parseHttpUrl(match[0]);
-      if (url === null || !isAllowedLiveUrl(url, allowedOrigins)) {
-        reject(BROWSER_RULES.SCRIPT_ORIGIN);
-      }
-    }
-    NON_HTTP_SCHEME_PATTERN.lastIndex = 0;
-    if (NON_HTTP_SCHEME_PATTERN.test(value)) reject(BROWSER_RULES.SCRIPT_ORIGIN);
-  }
-}
-
-function checkLiveBrowser(event, tool, allowedOrigins, trustedLive) {
-  if (trustedLive !== true || event.agent !== LIVE_AGENT) {
-    reject(BROWSER_RULES.AGENT_NOT_ALLOWED);
-  }
-  if (!LIVE_BROWSER_TOOLS.has(tool)) reject(BROWSER_RULES.TOOL_NOT_ALLOWED);
-  const input = isRecord(event.input) ? event.input : {};
-  if (hasFileDestination(input)) reject(BROWSER_RULES.TOOL_NOT_ALLOWED);
-  if (tool === "navigate_page") {
-    validateNavigationUrl(input.url, allowedOrigins);
-  } else if (tool === "new_page" && input.url !== undefined) {
-    validateNavigationUrl(input.url, allowedOrigins);
-  }
-  checkInputStrings(input, allowedOrigins);
 }
 
 function containsLocalUrl(code) {
@@ -250,18 +81,16 @@ function checkCodeMode(event, code) {
 }
 
 /**
- * Checks browser MCP and Code Mode calls against the live-testing boundary.
- * Returns true only for an allowed dedicated live-chrome call by the trusted
- * live-tester; returns false for unhandled calls. Failures throw a rule code.
+ * Native Chrome MCP tools are always denied: there is no trusted browser
+ * namespace at this layer. The private Playwright adapter used by the
+ * controlled local diagnosis route is a separate tool and is not governed
+ * here. Code Mode calls are denied when they reference a browser namespace
+ * or a local URL. Returns false for unhandled calls; failures throw a rule.
  */
-export function checkBrowser(event, liveOrigins, trustedLive = false) {
+export function checkBrowser(event) {
   if (!isRecord(event) || typeof event.tool !== "string") return false;
-  const parsed = parseBrowserTool(event.tool);
-  if (parsed !== null) {
-    if (parsed.kind === "shared") reject(BROWSER_RULES.AGENT_NOT_ALLOWED);
-    const allowedOrigins = normalizeAllowedOrigins(liveOrigins);
-    checkLiveBrowser(event, parsed.tool, allowedOrigins, trustedLive);
-    return true;
+  if (BROWSER_NAMESPACE.test(normalizeIdentifier(event.tool))) {
+    reject(BROWSER_RULES.AGENT_NOT_ALLOWED);
   }
   if (!CODE_MODE_TOOLS.has(normalizeIdentifier(event.tool))) return false;
   if (!isRecord(event.input) || typeof event.input.code !== "string") return false;
