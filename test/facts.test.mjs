@@ -3,7 +3,13 @@ import test from "node:test";
 
 import { filterFacts } from "../src/rules/facts.mjs";
 
-const FALLBACK = Object.freeze({ facts: "", incomplete: true, restoration: "unknown" });
+const NO_RESIDUAL = Object.freeze({ kind: "unknown", count: 0 });
+const FALLBACK = Object.freeze({
+  facts: "",
+  incomplete: true,
+  restoration: "unknown",
+  residual: NO_RESIDUAL,
+});
 
 function payload(fields) {
   return JSON.stringify(fields);
@@ -17,21 +23,27 @@ test("passes clean technical observations for both specialist roles", () => {
     facts,
     incomplete: false,
     restoration: "none",
+    residual: NO_RESIDUAL,
   });
   assert.deepEqual(
-    filterFacts(payload({ facts, incomplete: true, restoration: "pending" }), "live-tester"),
-    { facts, incomplete: true, restoration: "pending" },
+    filterFacts(payload({ facts, incomplete: true, restoration: "pending", residual: { kind: "state", count: 2 } }), "live-tester"),
+    { facts, incomplete: true, restoration: "pending", residual: { kind: "state", count: 2 } },
   );
 });
 
-test("keeps clean sentences and drops realistic leak sentences without losing restoration", () => {
-  const clean = "The p95 latency stayed at 842 ms over 1284 calls.";
+test("discards the entire facts string on any sensitive hit but keeps restoration and residual", () => {
   const lines = [
-    `${clean} Path channels/synthetic-user/clip-synthetic.mp4 failed.`,
+    "The p95 latency stayed at 842 ms over 1284 calls.",
+    "Path channels/synthetic-user/clip-synthetic.mp4 failed.",
     "2027-01-01T10:11:12 ERROR service.api: failure for media 7312345678901234567",
     "Windows path C:\\data\\synthetic\\clip.mp4 failed.",
     'User @synthetic_user viewed titled "A Very Private Synthetic Sunset Title" today.',
     "Secret password=SYNTHETIC-SECRET-99 expired.",
+    "access_token=SYNTHETIC was presented.",
+    "channel_id=SYNTHETIC was presented.",
+    "Password:",
+    "SYNTHETIC-NEXT-LINE-VALUE",
+    "Title: First. Synthetic Sunset.",
     'Payload {"child":"SYNTHETIC-PAYLOAD"} received.',
     "Attachment data:image/png;base64,iVBORSYNTHETICDATA failed.",
     "Endpoint https://user:SYNTHETIC-PASS@127.0.0.1:8000/api/items/7312345678901234567 responded.",
@@ -43,32 +55,22 @@ test("keeps clean sentences and drops realistic leak sentences without losing re
     "Path synthetic-channel/synthetic-item failed.",
   ];
   const result = filterFacts(
-    payload({ facts: lines.join("\n"), incomplete: false, restoration: "restored" }),
+    payload({
+      facts: lines.join("\n"),
+      incomplete: false,
+      restoration: "pending",
+      residual: { kind: "timeout", count: 3 },
+    }),
     "live-tester",
   );
 
-  assert.equal(result.facts, clean);
-  assert.equal(result.incomplete, true);
-  assert.equal(result.restoration, "restored");
-  for (const marker of [
-    "synthetic-user",
-    "clip-synthetic",
-    "7312345678901234567",
-    "SYNTHETIC-SECRET-99",
-    "SYNTHETIC-PAYLOAD",
-    "SYNTHETICDATA",
-    "SYNTHETIC-PASS",
-    "report-synthetic",
-    "synthetic.user@example.com",
-    "SYNTHETIC-DOM",
-    "A Very Private Synthetic Sunset Title",
-    "synthetic_user",
-    "privater synthetischer Sonnentitel",
-    "SYNTHETIC-DE-PASS",
-    "synthetic-channel",
-  ]) {
-    assert.ok(!JSON.stringify(result).includes(marker), `marker leaked: ${marker}`);
-  }
+  assert.deepEqual(result, {
+    facts: "",
+    incomplete: true,
+    restoration: "pending",
+    residual: { kind: "timeout", count: 3 },
+  });
+  assert.ok(!JSON.stringify(result).includes("SYNTHETIC"));
 });
 
 test("fails closed with the constant fallback for malformed or untrusted input", () => {
@@ -82,7 +84,7 @@ test("fails closed with the constant fallback for malformed or untrusted input",
     [valid, "developer"],
     [valid, undefined],
     [valid, null],
-    [payload({ facts: "x".repeat(70_000), incomplete: false, restoration: "restored" }), "live-tester"],
+    [payload({ facts: "x".repeat(70_000), incomplete: false, restoration: "restored", residual: { kind: "error", count: 1 } }), "live-tester"],
   ];
   for (const [value, role] of cases) {
     const result = filterFacts(value, role);
@@ -95,64 +97,111 @@ test("fails closed with the constant fallback for malformed or untrusted input",
   assert.deepEqual(filterFacts(valid, { toString() { throw new Error("boom SYNTHETIC"); } }), FALLBACK);
 });
 
-test("unexpected fields void the facts but keep a valid restoration value separate", () => {
+test("unexpected fields void the facts but keep valid restoration and residual separate", () => {
   const withExtra = filterFacts(
     payload({
       facts: "p95 was 842 ms.",
       incomplete: false,
       restoration: "pending",
+      residual: { kind: "error", count: 1 },
       rawLog: "SYNTHETIC-RAW-LINE",
     }),
     "live-tester",
   );
-  assert.deepEqual(withExtra, { facts: "", incomplete: true, restoration: "pending" });
+  assert.deepEqual(withExtra, {
+    facts: "",
+    incomplete: true,
+    restoration: "pending",
+    residual: { kind: "error", count: 1 },
+  });
 
   const withProto = filterFacts(
     '{"facts":"p95 was 842 ms.","incomplete":false,"restoration":"none","__proto__":{"x":1}}',
     "live-tester",
   );
-  assert.deepEqual(withProto, { facts: "", incomplete: true, restoration: "none" });
+  assert.deepEqual(withProto, { facts: "", incomplete: true, restoration: "none", residual: NO_RESIDUAL });
 });
 
 test("type violations stay in their own channel", () => {
   const clean = "p95 was 842 ms over 1284 calls.";
 
   assert.deepEqual(
-    filterFacts(payload({ facts: 123, incomplete: false, restoration: "restored" }), "live-tester"),
-    { facts: "", incomplete: true, restoration: "restored" },
+    filterFacts(payload({ facts: 123, incomplete: false, restoration: "pending", residual: { kind: "latency", count: 4 } }), "live-tester"),
+    { facts: "", incomplete: true, restoration: "pending", residual: { kind: "latency", count: 4 } },
   );
   assert.deepEqual(
     filterFacts(payload({ facts: clean, incomplete: "yes", restoration: "none" }), "live-tester"),
-    { facts: clean, incomplete: true, restoration: "none" },
+    { facts: clean, incomplete: true, restoration: "none", residual: NO_RESIDUAL },
   );
   assert.deepEqual(
     filterFacts(payload({ facts: clean, incomplete: false, restoration: "done" }), "live-tester"),
-    { facts: clean, incomplete: true, restoration: "unknown" },
+    { facts: clean, incomplete: true, restoration: "unknown", residual: NO_RESIDUAL },
   );
   assert.deepEqual(
-    filterFacts(payload({ facts: clean, incomplete: false }), "live-tester"),
-    { facts: clean, incomplete: true, restoration: "unknown" },
-  );
-  // The log analyst performs no restoration workflow, so a supplied status is ignored.
-  assert.deepEqual(
-    filterFacts(payload({ facts: clean, incomplete: false, restoration: "restored" }), "log-analyst"),
-    { facts: clean, incomplete: true, restoration: "none" },
+    filterFacts(payload({ facts: clean, incomplete: false, restoration: "none" }), "log-analyst"),
+    { facts: clean, incomplete: true, restoration: "none", residual: NO_RESIDUAL },
   );
 });
 
-test("does not flag ordinary technical wording", () => {
+test("residual is retained only for a pending live restoration and validated per field", () => {
+  const clean = "p95 was 842 ms over 1284 calls.";
+  const run = (fields, role = "live-tester") =>
+    filterFacts(payload({ facts: clean, incomplete: false, ...fields }), role);
+
+  // Pending without a residual description is incomplete; restored/none need none.
+  assert.deepEqual(run({ restoration: "pending" }), {
+    facts: clean, incomplete: true, restoration: "pending", residual: NO_RESIDUAL,
+  });
+  assert.deepEqual(run({ restoration: "restored" }), {
+    facts: clean, incomplete: false, restoration: "restored", residual: NO_RESIDUAL,
+  });
+  // Unknown restoration state: a supplied residual is not trusted.
+  assert.deepEqual(run({ residual: { kind: "timeout", count: 3 } }), {
+    facts: clean, incomplete: true, restoration: "unknown", residual: NO_RESIDUAL,
+  });
+  // Restored: no residual remains, so a supplied one is discarded as contradictory.
+  assert.deepEqual(run({ restoration: "restored", residual: { kind: "timeout", count: 3 } }), {
+    facts: clean, incomplete: true, restoration: "restored", residual: NO_RESIDUAL,
+  });
+  // Per-field validation while pending.
+  assert.deepEqual(run({ restoration: "pending", residual: { kind: "bogus", count: 5 } }), {
+    facts: clean, incomplete: true, restoration: "pending", residual: { kind: "unknown", count: 5 },
+  });
+  assert.deepEqual(run({ restoration: "pending", residual: { kind: "timeout", count: -1 } }), {
+    facts: clean, incomplete: true, restoration: "pending", residual: { kind: "timeout", count: 0 },
+  });
+  assert.deepEqual(run({ restoration: "pending", residual: { kind: "timeout", count: 1.5 } }), {
+    facts: clean, incomplete: true, restoration: "pending", residual: { kind: "timeout", count: 0 },
+  });
+  assert.deepEqual(run({ restoration: "pending", residual: { kind: "timeout", count: 1_000_001 } }), {
+    facts: clean, incomplete: true, restoration: "pending", residual: { kind: "timeout", count: 0 },
+  });
+  assert.deepEqual(run({ restoration: "pending", residual: { kind: "timeout", count: 3, extra: 1 } }), {
+    facts: clean, incomplete: true, restoration: "pending", residual: NO_RESIDUAL,
+  });
+  assert.deepEqual(run({ restoration: "pending", residual: "timeout" }), {
+    facts: clean, incomplete: true, restoration: "pending", residual: NO_RESIDUAL,
+  });
+  // The log analyst has no residual workflow.
+  assert.deepEqual(run({ residual: { kind: "timeout", count: 3 } }, "log-analyst"), {
+    facts: clean, incomplete: true, restoration: "none", residual: NO_RESIDUAL,
+  });
+});
+
+test("does not flag ordinary technical wording including percentile shorthands", () => {
   const facts =
-    "The HTTP/1.1 sample (n=1284) showed api_read_p95 at 842 ms and read/write share errors and/or timeouts; the Node.js runtime stayed stable.";
+    "The HTTP/1.1 sample (n=1284) showed api_read_p95 at 842 ms and read/write share errors and/or timeouts; the Node.js runtime stayed stable. p50/p95/p99 were 1, 2 and 3 ms.";
   assert.deepEqual(filterFacts(payload({ facts, incomplete: false, restoration: "none" }), "live-tester"), {
     facts,
     incomplete: false,
     restoration: "none",
+    residual: NO_RESIDUAL,
   });
 });
 
 test("preserves an explicitly complete empty report", () => {
   assert.deepEqual(
     filterFacts(payload({ facts: "", incomplete: false, restoration: "none" }), "live-tester"),
-    { facts: "", incomplete: false, restoration: "none" },
+    { facts: "", incomplete: false, restoration: "none", residual: NO_RESIDUAL },
   );
 });
