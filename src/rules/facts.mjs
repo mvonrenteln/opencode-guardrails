@@ -196,8 +196,8 @@ function extractRestoration(parsed, role) {
 }
 
 function filterInner(value, role) {
-  const normalizedRole = typeof role === "string" ? role.trim().toLowerCase() : "";
-  if (!ROLES.has(normalizedRole)) return fallback();
+  if (!ROLES.has(role)) return fallback();
+  const normalizedRole = role;
   if (typeof value !== "string" || value.length > MAX_INPUT_LENGTH) return fallback();
 
   let parsed;

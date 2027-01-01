@@ -300,20 +300,29 @@ test("localAccess logRoots reject unsafe, relative, traversal, wildcard and prot
   assertConfigError(() => withLocalAccess({ logRoots: [1] }), "/localAccess/logRoots/0");
 });
 
-test("localAccess cannot coexist with disabled privacy", () => {
-  assertConfigError(
-    () => validateConfig({ version: 1, localAccess: VALID_LOCAL_ACCESS, privacy: { enabled: false } }),
-    "/privacy/enabled",
-  );
+test("localAccess cannot coexist with weakened privacy protections", () => {
+  const weakened = [
+    [{ enabled: false }, "/privacy/enabled"],
+    [{ promptLeak: { enabled: false } }, "/privacy/promptLeak/enabled"],
+    [{ localHttp: { enabled: false } }, "/privacy/localHttp/enabled"],
+    [{ localHttp: { allowedOrigins: ["http://127.0.0.1:5173"] } }, "/privacy/localHttp/allowedOrigins"],
+    [{ localHttp: { allowedOrigins: ["https://example.invalid"] } }, "/privacy/localHttp/allowedOrigins"],
+  ];
+  for (const [privacy, pointer] of weakened) {
+    assertConfigError(
+      () => validateConfig({ version: 1, localAccess: VALID_LOCAL_ACCESS, privacy }),
+      pointer,
+    );
+  }
   assertConfigError(
     () =>
       validateConfig({
         version: 1,
         extends: "npm-basic",
         localAccess: VALID_LOCAL_ACCESS,
-        privacy: { enabled: false },
+        privacy: { promptLeak: { enabled: false } },
       }),
-    "/privacy/enabled",
+    "/privacy/promptLeak/enabled",
   );
   const enabled = validateConfig({
     version: 1,
@@ -322,6 +331,10 @@ test("localAccess cannot coexist with disabled privacy", () => {
   });
   assert.equal(enabled.privacy.enabled, true);
   assert.deepEqual(enabled.localAccess, VALID_LOCAL_ACCESS);
+  // Without localAccess the same privacy settings remain valid (legacy).
+  for (const [privacy] of weakened) {
+    assert.doesNotThrow(() => validateConfig({ version: 1, privacy }));
+  }
 });
 
 test("localAccess validation errors never echo configured values", () => {

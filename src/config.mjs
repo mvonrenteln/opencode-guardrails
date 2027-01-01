@@ -740,6 +740,11 @@ function normalizeResolved(raw) {
   const localAccessRaw = getField(raw, "localAccess");
   const localAccess = localAccessRaw === MISSING ? null : normalizeLocalAccess(localAccessRaw);
   if (localAccess !== null && !privacy.enabled) fail("/privacy/enabled");
+  if (localAccess !== null && !privacy.promptLeak.enabled) fail("/privacy/promptLeak/enabled");
+  if (localAccess !== null && !privacy.localHttp.enabled) fail("/privacy/localHttp/enabled");
+  if (localAccess !== null && privacy.localHttp.allowedOrigins.length > 0) {
+    fail("/privacy/localHttp/allowedOrigins");
+  }
 
   const resolved = {
     version: 1,

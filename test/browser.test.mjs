@@ -45,6 +45,10 @@ test("native chrome MCP tools are always blocked, for every agent and origin", (
     "chromeDevtoolsNavigatePage",
     "live-chrome_navigate_page",
     "live_chrome_click",
+    "playwright_navigate_page",
+    "mcp__playwright__browser_click",
+    "browser_navigate",
+    "playwright_browser_take_snapshot",
   ];
   for (const tool of tools) {
     for (const agent of ["developer", "coordinator", "live-tester"]) {
@@ -64,13 +68,20 @@ test("code mode blocks local URLs, browser namespaces, and any live-tester code"
     ["const url = 'http://[::1]:8000/'", "developer", BROWSER_RULES.CODE_ORIGIN],
     ["await tools.live_chrome_navigate_page({})", "developer", BROWSER_RULES.AGENT_NOT_ALLOWED],
     ["await tools.chrome-devtools_navigate_page({})", "developer", BROWSER_RULES.AGENT_NOT_ALLOWED],
+    ["await tools.playwright_browser_navigate({})", "developer", BROWSER_RULES.AGENT_NOT_ALLOWED],
+    ["await tools.browser_click({})", "developer", BROWSER_RULES.AGENT_NOT_ALLOWED],
+    ["await fetch('http://[fe80::1]:8000/')", "developer", BROWSER_RULES.CODE_ORIGIN],
+    ["await fetch('http://[::ffff:7f00:1]:8000/')", "developer", BROWSER_RULES.CODE_ORIGIN],
     ["const value = 1", "live-tester", BROWSER_RULES.AGENT_NOT_ALLOWED],
   ];
   for (const [code, agent, rule] of blocked) {
     denied(() => checkBrowser(ev("execute", { code }, agent)), rule);
+    // Raw-string code mode input is checked the same way.
+    denied(() => checkBrowser(ev("execute", code, agent)), rule);
   }
   assert.equal(
     checkBrowser(ev("execute", { code: "const text = 'https://example.invalid/docs'" })),
     false,
   );
+  assert.equal(checkBrowser(ev("execute", "const text = 'https://example.invalid/docs'")), false);
 });

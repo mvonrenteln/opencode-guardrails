@@ -299,6 +299,7 @@
     },
     "localAccess": {
       "type": "object",
+      "description": "Requires privacy, prompt-leak and local HTTP checks enabled, with no allowed local HTTP origins.",
       "additionalProperties": false,
       "required": ["models", "baseURL", "logRoots", "liveOrigins"],
       "properties": {

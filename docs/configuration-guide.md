@@ -51,7 +51,7 @@ An optional top-level `localAccess` object declares explicit local model, servic
 - `logRoots`: absolute POSIX directories without traversal, wildcards, unsafe encodings or protected file names.
 - `liveOrigins`: exact loopback `http://` origins with explicit ports and no credentials, path, query or fragment.
 
-`localAccess` cannot be combined with `privacy.enabled: false`. Runtime validation rejects any missing, empty, unknown or malformed field with a pointer-only `GUARDRAILS_CONFIG_INVALID` error. The block is validated and frozen policy metadata for consumers; this plugin does not contact the URLs or read model or log contents.
+`localAccess` cannot be combined with weakened privacy protections: `privacy.enabled: false`, `privacy.promptLeak.enabled: false` (prompt-leak checks off), `privacy.localHttp.enabled: false` (local HTTP protection off), or a non-empty `privacy.localHttp.allowedOrigins` list are all rejected. Runtime validation rejects any missing, empty, unknown or malformed field with a pointer-only `GUARDRAILS_CONFIG_INVALID` error. The block is validated and frozen policy metadata for consumers; this plugin does not contact the URLs or read model or log contents.
 
 ## Adjust deliberately
 

@@ -1,3 +1,5 @@
+import { isLocalHostname } from "./local-host.mjs";
+
 export const BROWSER_RULES = Object.freeze({
   AGENT_NOT_ALLOWED: "BROWSER_AGENT_NOT_ALLOWED",
   CODE_ORIGIN: "BROWSER_CODE_ORIGIN",
@@ -14,8 +16,8 @@ const CODE_MODE_TOOLS = new Set([
   "run_code",
 ]);
 
-const BROWSER_NAMESPACE = /(?:^|_)(?:chrome_?dev_?tools|live_?chrome)(?=_|$)/;
-const SCHEME_URL_PATTERN = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>)\]},;]+/gi;
+const BROWSER_NAMESPACE = /(?:^|_)(?:chrome_?dev_?tools|live_?chrome|playwright|browser)(?=_|$)/;
+const SCHEME_URL_PATTERN = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>\)},;]+/gi;
 const BARE_LOCAL_HOST_PATTERN = /(?<![A-Za-z0-9_.-])(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])(?::\d+)?(?![A-Za-z0-9_.-])/i;
 
 function isRecord(value) {
@@ -34,23 +36,6 @@ function normalizeIdentifier(value) {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "");
-}
-
-function isLocalHostname(hostname) {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  if (host === "localhost" || host.endsWith(".localhost")) return true;
-  if (host.endsWith(".local") || host.endsWith(".internal")) return true;
-  if (host === "host.docker.internal" || host === "host.containers.internal") return true;
-  if (host === "::1" || host === "::" || host === "0.0.0.0") return true;
-  if (/^(?:f[cd][0-9a-f]{0,2}|fe[89ab][0-9a-f]):/.test(host) || /^::ffff:/.test(host)) return true;
-  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return false;
-  const octets = host.split(".").map(Number);
-  if (octets.some((octet) => octet < 0 || octet > 255)) return false;
-  if (octets[0] === 127 || octets[0] === 0 || octets[0] === 10) return true;
-  if (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) return true;
-  if (octets[0] === 192 && octets[1] === 168) return true;
-  if (octets[0] === 169 && octets[1] === 254) return true;
-  return octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127;
 }
 
 function containsLocalUrl(code) {
@@ -74,15 +59,22 @@ function containsLocalUrl(code) {
 function checkCodeMode(event, code) {
   if (event.agent === LIVE_AGENT) reject(BROWSER_RULES.AGENT_NOT_ALLOWED);
   const compact = code.toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (compact.includes("chromedevtools") || compact.includes("livechrome")) {
+  const normalized = normalizeIdentifier(code);
+  if (
+    compact.includes("chromedevtools") ||
+    compact.includes("livechrome") ||
+    compact.includes("playwright") ||
+    /(?:^|_)browser(?:_|$)/.test(normalized)
+  ) {
     reject(BROWSER_RULES.AGENT_NOT_ALLOWED);
   }
   if (containsLocalUrl(code)) reject(BROWSER_RULES.CODE_ORIGIN);
 }
 
 /**
- * Native Chrome MCP tools are always denied: there is no trusted browser
- * namespace at this layer. The private Playwright adapter used by the
+ * Native browser MCP tools (Chrome and Playwright namespaces) are always
+ * denied: there is no trusted browser namespace at this layer. The private
+ * Playwright adapter used by the
  * controlled local diagnosis route is a separate tool and is not governed
  * here. Code Mode calls are denied when they reference a browser namespace
  * or a local URL. Returns false for unhandled calls; failures throw a rule.
@@ -93,7 +85,13 @@ export function checkBrowser(event) {
     reject(BROWSER_RULES.AGENT_NOT_ALLOWED);
   }
   if (!CODE_MODE_TOOLS.has(normalizeIdentifier(event.tool))) return false;
-  if (!isRecord(event.input) || typeof event.input.code !== "string") return false;
-  checkCodeMode(event, event.input.code);
+  const code =
+    typeof event.input === "string"
+      ? event.input
+      : isRecord(event.input) && typeof event.input.code === "string"
+        ? event.input.code
+        : null;
+  if (code === null) return false;
+  checkCodeMode(event, code);
   return false;
 }

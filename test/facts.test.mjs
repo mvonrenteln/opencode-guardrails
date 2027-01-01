@@ -15,6 +15,13 @@ function payload(fields) {
   return JSON.stringify(fields);
 }
 
+test("specialist roles are exact: aliases fall back instead of being authorized", () => {
+  const clean = payload({ facts: "p95 latency stayed at 842 ms over 1284 calls.", incomplete: false });
+  for (const role of [" Log-Analyst ", "LOG-ANALYST", "live_tester", "Live-Tester"]) {
+    assert.deepEqual(filterFacts(clean, role), FALLBACK);
+  }
+});
+
 test("passes clean technical observations for both specialist roles", () => {
   const facts =
     "Bei 1.284 Aufrufen lag das 95. Perzentil bei 842 ms; ab 16 parallelen Aufrufen traten Timeouts im Connection Pool auf. Sample window: 60 minutes, 3 missing values.";

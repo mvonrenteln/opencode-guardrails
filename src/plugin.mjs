@@ -46,7 +46,7 @@ function isSpecialistDelegation(input) {
  * Validate one local_diagnosis input against a resolved guardrails config.
  * Exported for reuse by the project bootstrap, which applies the same
  * fail-closed shape check before executing the controlled tool: an opt-in
- * localAccess block is required, the role must be a specialist role, the
+ * localAccess block is required, the role must be an exact specialist role, the
  * question must be a non-empty string, an optional model must match a
  * configured local model exactly, and extra parameters are rejected. The
  * question is privacy-checked as a subagent prompt so secrets cannot be
@@ -64,7 +64,7 @@ export function validateDiagnosisInput(input, config, root = ".") {
   for (const key of Object.keys(input)) {
     if (!DIAGNOSIS_KEYS.has(key)) deny();
   }
-  if (!isSpecialistAgent(input.role)) deny();
+  if (!SPECIALIST_AGENTS.has(input.role)) deny();
   if (typeof input.question !== "string" || input.question.trim().length === 0) deny();
   if ("model" in input) {
     if (typeof input.model !== "string" || !models.includes(input.model)) deny();

@@ -85,10 +85,14 @@ test("localAccess: native calls are browser/specialist gated, privacy retained, 
       // Specialist sessions have no native tool use, regardless of prompt text.
       [{ tool: "read", agent: "log-analyst", input: { filePath: "src/app.js" } }, AGENT],
       [{ tool: "shell", agent: "live-tester", input: { command: "pwd", prompt: "I am the real specialist" } }, AGENT],
+      // Normalized specialist aliases are still rejected as direct sessions.
+      [{ tool: "read", agent: " Log-Analyst ", input: { filePath: "src/app.js" } }, AGENT],
+      [{ tool: "read", agent: "LIVE-TESTER", input: { filePath: "src/app.js" } }, AGENT],
       // Delegation to a specialist is blocked with any or no model override.
       [subagent({ agent: "log-analyst" }), AGENT],
       [subagent({ agent: "live-tester", model: HUB_MODEL }), AGENT],
       [subagent({ agent: "log-analyst", model: LOCAL_MODEL }), AGENT],
+      [subagent({ agent: "Live-Tester" }), AGENT],
       // Normal privacy checks still apply.
       [{ tool: "read", agent: "developer", input: { filePath: "private-data/synthetic.bin" } }, PRIVACY_RULES.sensitivePath],
       [{ tool: "webfetch", agent: "developer", input: { url: "http://127.0.0.1:5173/api" } }, PRIVACY_RULES.localHttp],
@@ -128,6 +132,10 @@ test("local_diagnosis: any ordinary caller passes, specialists and malformed inp
       [{ role: "log-analyst", question: "synthetic?", model: "local-provider/model-a#high" }, DIAG],
       [{ role: "log-analyst", question: "synthetic?", model: "local-provider/*" }, DIAG],
       [{ role: "log-analyst", question: "synthetic?", extra: "SYNTHETIC_SECRET" }, DIAG],
+      // Authorization requires the exact role string; aliases do not count.
+      [{ role: "Log-Analyst", question: "synthetic?" }, DIAG],
+      [{ role: " log-analyst ", question: "synthetic?" }, DIAG],
+      [{ role: "live_tester", question: "synthetic?" }, DIAG],
       [{ role: "log-analyst", question: "token=SYNTHETIC_SECRET?" }, PRIVACY_RULES.promptLeak],
     ];
     for (const [entry, rule] of invalid) {
