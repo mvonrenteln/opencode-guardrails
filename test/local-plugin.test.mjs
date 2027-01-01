@@ -55,7 +55,10 @@ async function withBefore(config, callback) {
 function denied(call, rule, forbidden = []) {
   assert.throws(call, (error) => {
     assert.ok(error instanceof Error);
-    assert.equal(error.message, rule);
+    assert.ok(
+      error.message === rule || error.message.startsWith(`${rule}: `),
+      `expected rule prefix ${rule}, got: ${error.message}`,
+    );
     for (const value of forbidden) assert.ok(!error.message.includes(value));
     return true;
   });

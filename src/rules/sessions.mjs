@@ -1,3 +1,5 @@
+import { ruleError } from "../errors.mjs";
+
 export const SUBAGENT_TOOL = "subagent";
 
 export const SESSION_RULES = Object.freeze({
@@ -19,8 +21,8 @@ function isNonEmptyString(value) {
   return typeof value === "string" && value.length > 0;
 }
 
-function reject(rule) {
-  throw new Error(rule);
+function reject(rule, detail) {
+  throw ruleError(rule, detail);
 }
 
 function resolveContinuationLimit(options) {
@@ -78,11 +80,19 @@ export function createSessionGuard(options) {
   function before(event) {
     if (!isRecord(event) || event.tool !== SUBAGENT_TOOL) return;
     const input = event.input;
-    if (!isRecord(input)) reject(SESSION_RULES.INVALID_INPUT);
+    if (!isRecord(input)) {
+      reject(
+        SESSION_RULES.INVALID_INPUT,
+        "subagent input is not an object",
+      );
+    }
 
     const requestedSessionID = input.sessionID;
     if (isInvalidSessionID(requestedSessionID)) {
-      reject(SESSION_RULES.INVALID_INPUT);
+      reject(
+        SESSION_RULES.INVALID_INPUT,
+        "sessionID is not a string",
+      );
     }
 
     const isContinuation =

@@ -92,7 +92,10 @@ function denies(command, rule, workdir = root, config = fixtureConfig) {
   assert.throws(
     () => checkShell({ command, workdir }, root, config),
     (error) => {
-      assert.equal(error.message, rule);
+      assert.ok(
+        error.message === rule || error.message.startsWith(`${rule}: `),
+        `expected rule prefix ${rule}, got: ${error.message}`,
+      );
       return true;
     },
   );
@@ -106,13 +109,47 @@ describe("input and workdir validation", () => {
   });
 
   test("rejects malformed input", () => {
-    assert.throws(() => checkShell(null, root, fixtureConfig), { message: "SHELL_INPUT_INVALID" });
-    assert.throws(() => checkShell({ command: 1, workdir: root }, root, fixtureConfig), { message: "SHELL_INPUT_INVALID" });
+    assert.throws(() => checkShell(null, root, fixtureConfig), { message: /^SHELL_INPUT_INVALID: / });
+    assert.throws(() => checkShell({ command: 1, workdir: root }, root, fixtureConfig), { message: /^SHELL_INPUT_INVALID: / });
     assert.throws(() => checkShell({ command: "ls", workdir: root }, "relative/root", fixtureConfig), {
-      message: "SHELL_INPUT_INVALID",
+      message: /^SHELL_INPUT_INVALID: /,
     });
     assert.throws(() => checkShell({ command: "ls", workdir: root }, join(base, "missing-root"), fixtureConfig), {
-      message: "SHELL_INPUT_INVALID",
+      message: /^SHELL_INPUT_INVALID: /,
+    });
+  });
+
+  test("explains a missing workdir parameter instead of a bare rule ID", () => {
+    assert.throws(
+      () => checkShell({ command: "echo hello" }, root, fixtureConfig),
+      (error) => {
+        assert.equal(error.message, 'SHELL_INPUT_INVALID: "workdir" parameter is missing');
+        assert.ok(!error.message.includes("echo hello"));
+        assert.ok(!error.message.includes(root));
+        return true;
+      },
+    );
+  });
+
+  test("explains non-string command and wrong-typed or relative workdir", () => {
+    assert.throws(() => checkShell({ workdir: root }, root, fixtureConfig), (error) => {
+      assert.equal(error.message, 'SHELL_INPUT_INVALID: "command" is missing or not a string');
+      return true;
+    });
+    assert.throws(() => checkShell({ command: "ls", workdir: 42 }, root, fixtureConfig), (error) => {
+      assert.equal(error.message, 'SHELL_INPUT_INVALID: "workdir" is not a string');
+      assert.ok(!error.message.includes("42"));
+      return true;
+    });
+    assert.throws(() => checkShell({ command: "ls", workdir: "some/relative/dir" }, root, fixtureConfig), (error) => {
+      assert.equal(error.message, 'SHELL_WORKDIR_INVALID: "workdir" must be an absolute path');
+      assert.ok(!error.message.includes("some/relative/dir"));
+      return true;
+    });
+    assert.throws(() => checkShell({ command: "ls", workdir: join(root, "missing-dir") }, root, fixtureConfig), (error) => {
+      assert.equal(error.message, 'SHELL_WORKDIR_INVALID: "workdir" does not exist');
+      assert.ok(!error.message.includes("missing-dir"));
+      return true;
     });
   });
 
@@ -191,7 +228,7 @@ describe("coordinator with linked worktrees", () => {
     denies("orbit pkg -C ../../parcel verify", "SHELL_WORKDIR_OUTSIDE_ROOT", linked);
     denies("node ../package-other/machinery/task-gate.mjs -- true", "SHELL_RUNNER_REQUIRED", linked);
     assert.throws(() => checkShell({ command: "orbit pkg verify", workdir: linkedParcel }, sibling, fixtureConfig), {
-      message: "SHELL_WORKDIR_OUTSIDE_ROOT",
+      message: /^SHELL_WORKDIR_OUTSIDE_ROOT: /,
     });
   });
 
@@ -752,7 +789,7 @@ describe("shell and commands configuration toggles", () => {
     denies("npm test", "SHELL_PACKAGE_MANAGER_WORKDIR_INVALID", "parcel", config);
     denies("ls", "SHELL_WORKDIR_INVALID", "missing", config);
     assert.throws(() => checkShell({ command: "ls", workdir: 42 }, root, config), {
-      message: "SHELL_INPUT_INVALID",
+      message: /^SHELL_INPUT_INVALID: /,
     });
   });
 

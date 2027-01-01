@@ -111,7 +111,7 @@ test("setup fails with GUARDRAILS_ROOT_MISSING when the project root is unavaila
       () => plugin.setup(ctx),
       (error) => {
         assert.ok(error instanceof Error);
-        assert.equal(error.message, "GUARDRAILS_ROOT_MISSING");
+        assert.ok(error.message.startsWith("GUARDRAILS_ROOT_MISSING: "));
         return true;
       },
     );
@@ -163,7 +163,7 @@ test("fails closed when no .opencode/guardrails.json exists in any ancestor", as
       assert.throws(
         () => before({ tool: "read", input: { filePath: "/tmp/SECRET_PATH" } }),
         (error) => {
-          assert.equal(error.message, "GUARDRAILS_CONFIG_INVALID:");
+          assert.ok(error.message.startsWith("GUARDRAILS_CONFIG_INVALID:"));
           assert.ok(!error.message.includes("SECRET_PATH"));
           return true;
         },
@@ -212,7 +212,11 @@ test("invalid or missing config fails closed on every tool call without leaking 
             () => before(event),
             (error) => {
               assert.ok(error instanceof Error);
-              assert.equal(error.message, `GUARDRAILS_CONFIG_INVALID:${pointer}`);
+              assert.ok(
+                error.message.startsWith(
+                  `GUARDRAILS_CONFIG_INVALID:${pointer}${pointer ? ": " : " "}`,
+                ),
+              );
               for (const secret of [...secrets, "SECRET_PATH", "SECRET_COMMAND", "SECRET_MODEL"]) {
                 assert.ok(!error.message.includes(secret));
               }
@@ -249,7 +253,7 @@ test("plugin enforces continuation bindings end to end and respects maxContinuat
       assert.throws(
         () => before(guessed),
         (error) => {
-          assert.equal(error.message, SESSION_RULES.UNKNOWN_SESSION);
+          assert.ok(error.message.startsWith(`${SESSION_RULES.UNKNOWN_SESSION}: `));
           assert.ok(!error.message.includes("ses_child_guess"));
           assert.ok(!error.message.includes("SECRET_PROMPT_GUESS"));
           return true;
@@ -266,7 +270,7 @@ test("plugin enforces continuation bindings end to end and respects maxContinuat
       assert.throws(
         () => before(third),
         (error) => {
-          assert.equal(error.message, SESSION_RULES.CONTINUATION_LIMIT);
+          assert.ok(error.message.startsWith(`${SESSION_RULES.CONTINUATION_LIMIT}: `));
           return true;
         },
       );
@@ -279,7 +283,7 @@ test("plugin enforces continuation bindings end to end and respects maxContinuat
     assert.throws(
       () => hooks.get("execute.before")(continuationEvent()),
       (error) => {
-        assert.equal(error.message, SESSION_RULES.UNKNOWN_SESSION);
+        assert.ok(error.message.startsWith(`${SESSION_RULES.UNKNOWN_SESSION}: `));
         return true;
       },
     );
@@ -354,7 +358,7 @@ test("enabled models binding is enforced through the plugin without leaking mode
               input: { agent: "sample-agent", model: "SECRET_FORBIDDEN_MODEL", prompt: "SECRET_PROMPT" },
             }),
           (error) => {
-            assert.equal(error.message, "PRIVACY_MODEL_BINDING");
+            assert.ok(error.message.startsWith("PRIVACY_MODEL_BINDING: "));
             assert.ok(!error.message.includes("SECRET_FORBIDDEN_MODEL"));
             assert.ok(!error.message.includes("SECRET_PROMPT"));
             return true;

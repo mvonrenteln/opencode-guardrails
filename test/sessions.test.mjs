@@ -99,7 +99,10 @@ function continuationEvent({
 
 function assertRule(error, rule) {
   assert.ok(error instanceof Error);
-  assert.equal(error.message, rule);
+  assert.ok(
+    error.message === rule || error.message.startsWith(`${rule}: `),
+    `expected rule prefix ${rule}, got: ${error.message}`,
+  );
 }
 
 test("spawn without session ID is allowed and completed result binds exact child ID", () => {

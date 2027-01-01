@@ -90,8 +90,8 @@ Validation is strict and fail-closed:
 - Unknown keys, wrong types, missing or non-`1` `version`, unknown presets, invalid glob patterns, invalid URLs, and invalid `worktreeDir` values are rejected.
 - The plugin loads the configuration once during `setup` (resolving the project root from `ctx.location.directory`). Restart or reload the plugin after changing the file.
 - If the project root is unavailable, setup fails with `GUARDRAILS_ROOT_MISSING`.
-- If the configuration is missing, unreadable, malformed, or invalid, setup still registers both hooks, and `execute.before` rejects **every** tool call with `GUARDRAILS_CONFIG_INVALID:<jsonPointer>` (the pointer is empty for file-level errors). Error messages never include configuration or tool-input values.
-- Rule violations throw a short, neutral rule ID. They never echo paths, commands, prompts, tokens, or model names.
+- If the configuration is missing, unreadable, malformed, or invalid, setup still registers both hooks, and `execute.before` rejects **every** tool call with `GUARDRAILS_CONFIG_INVALID:<jsonPointer>: <explanation>` (the pointer is empty for file-level errors). Error messages never include configuration or tool-input values.
+- Rule violations throw the rule ID followed by one short cause sentence, for example `SHELL_INPUT_INVALID: "workdir" parameter is missing`. The rule ID remains the prefix before the first `: `, so tooling can still match on it. Explanations are static text: they never echo paths, commands, prompts, tokens, or model names from the rejected call.
 
 ### Presets and merging
 
@@ -226,7 +226,7 @@ Use the exact model identifiers and base URL that the provider configured in Ope
 
 ## Rule reference
 
-All rule IDs are exact strings thrown as error messages before the tool executes. Corrections below describe how to fix the call or configuration without trying to bypass the check.
+Error messages start with the exact rule ID, followed by `: ` and a plain-language explanation (including the concrete cause for input-validation failures, such as a missing `workdir` parameter) before the tool executes. Corrections below describe how to fix the call or configuration without trying to bypass the check.
 
 ### Configuration and plugin
 

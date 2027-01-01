@@ -7,7 +7,12 @@ import { checkPrivacy, PRIVACY_RULES } from "../src/rules/privacy.mjs";
 const ev = (tool, input = {}, agent = "developer") => ({ tool, input, agent });
 
 function denied(call, rule) {
-  assert.throws(call, (error) => error instanceof Error && error.message === rule);
+  assert.throws(
+    call,
+    (error) =>
+      error instanceof Error &&
+      (error.message === rule || error.message.startsWith(`${rule}: `)),
+  );
 }
 
 test("unhandled calls return false and still reach privacy in composition", () => {
