@@ -80,8 +80,13 @@ function rejects(tool, input, rootArg, expected = null, configArg = guardConfig)
     () => checkPrivacy(tool, input, rootArg, configArg),
     (error) => {
       assert.ok(error instanceof Error);
-      assert.match(error.message, /^[A-Z][A-Z0-9_]+$/);
-      if (expected) assert.equal(error.message, expected);
+      assert.match(error.message, /^[A-Z][A-Z0-9_]+(?:: |$)/);
+      if (expected) {
+        assert.ok(
+          error.message === expected || error.message.startsWith(`${expected}: `),
+          `expected rule prefix ${expected}, got: ${error.message}`,
+        );
+      }
       assert.ok(!error.message.includes(String(rootArg)));
       return true;
     },
@@ -365,7 +370,7 @@ test("subagent enforces prompt privacy without model binding logic", () => {
   assert.throws(
     () => checkPrivacy("subagent", { agent: "reviewer", model: "fictional-lab/imaginary-model", prompt: "password=synthetic-secret-value" }, root),
     (error) => {
-      assert.equal(error.message, PRIVACY_RULES.promptLeak);
+      assert.ok(error.message.startsWith(`${PRIVACY_RULES.promptLeak}: `));
       assert.ok(!error.message.includes("synthetic-secret-value"));
       return true;
     },
@@ -464,8 +469,8 @@ test("glob with invalid syntax reports a neutral rule id", () => {
   assert.throws(
     () => checkPrivacy("glob", { pattern: "[" }, root),
     (error) => {
-      assert.equal(error.message, PRIVACY_RULES.broadSearch);
-      assert.match(error.message, /^[A-Z][A-Z0-9_]+$/);
+      assert.ok(error.message.startsWith(`${PRIVACY_RULES.broadSearch}: `));
+      assert.match(error.message, /^[A-Z][A-Z0-9_]+(?:: |$)/);
       assert.ok(!/regular expression|unterminated|invalid regexp/i.test(error.message));
       return true;
     },

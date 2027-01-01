@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { ruleError } from "../errors.mjs";
 
 const MAX_DEPTH = 64;
 
@@ -317,8 +318,8 @@ const XARGS_VALUE_OPTIONS = new Set([
   "--process-slot-var",
 ]);
 
-function fail(rule) {
-  throw new Error(rule);
+function fail(rule, detail) {
+  throw ruleError(rule, detail);
 }
 
 function nextCtx(ctx) {
@@ -946,9 +947,19 @@ function handleCd(args, cwd, ctx) {
     break;
   }
   const rest = args.slice(index);
-  if (rest.length !== 1) fail("SHELL_WORKDIR_INVALID");
+  if (rest.length !== 1) {
+    fail(
+      "SHELL_WORKDIR_INVALID",
+      "\"cd\" needs exactly one directory argument",
+    );
+  }
   const target = rest[0];
-  if (target === "-" || target.startsWith("-")) fail("SHELL_WORKDIR_INVALID");
+  if (target === "-" || target.startsWith("-")) {
+    fail(
+      "SHELL_WORKDIR_INVALID",
+      "\"cd\" target must not be \"-\" or an option",
+    );
+  }
   return { cd: resolveInsideDir(target, cwd, ctx) };
 }
 
@@ -2062,41 +2073,70 @@ export function checkShell(input, root, config) {
       allowedScripts: [],
       runner: null,
     };
-  if (
-    !input ||
-    typeof input !== "object" ||
-    typeof input.command !== "string" ||
-    typeof root !== "string" ||
-    !path.isAbsolute(root)
-  ) {
-    fail("SHELL_INPUT_INVALID");
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    fail(
+      "SHELL_INPUT_INVALID",
+      "shell input is not an object",
+    );
+  }
+  if (typeof input.command !== "string") {
+    fail(
+      "SHELL_INPUT_INVALID",
+      "\"command\" is missing or not a string",
+    );
+  }
+  if (typeof root !== "string" || !path.isAbsolute(root)) {
+    fail(
+      "SHELL_INPUT_INVALID",
+      "project root is missing or not absolute",
+    );
   }
   if (requireAbsoluteWorkdir) {
-    if (typeof input.workdir !== "string") fail("SHELL_INPUT_INVALID");
+    if (input.workdir === undefined || input.workdir === null) {
+      fail(
+        "SHELL_INPUT_INVALID",
+        "\"workdir\" parameter is missing",
+      );
+    }
+    if (typeof input.workdir !== "string") {
+      fail(
+        "SHELL_INPUT_INVALID",
+        "\"workdir\" is not a string",
+      );
+    }
   } else if (
     input.workdir !== undefined &&
     input.workdir !== null &&
     typeof input.workdir !== "string"
   ) {
-    fail("SHELL_INPUT_INVALID");
+    fail(
+      "SHELL_INPUT_INVALID",
+      "\"workdir\" is not a string",
+    );
   }
+  const rootProblem = "project root is missing or not a directory";
   let rootReal;
   try {
     rootReal = fs.realpathSync(root);
   } catch {
-    fail("SHELL_INPUT_INVALID");
+    fail("SHELL_INPUT_INVALID", rootProblem);
   }
   let rootStat;
   try {
     rootStat = fs.statSync(rootReal);
   } catch {
-    fail("SHELL_INPUT_INVALID");
+    fail("SHELL_INPUT_INVALID", rootProblem);
   }
-  if (!rootStat.isDirectory()) fail("SHELL_INPUT_INVALID");
+  if (!rootStat.isDirectory()) fail("SHELL_INPUT_INVALID", rootProblem);
 
   let workdirInput;
   if (requireAbsoluteWorkdir) {
-    if (!path.isAbsolute(input.workdir)) fail("SHELL_WORKDIR_INVALID");
+    if (!path.isAbsolute(input.workdir)) {
+      fail(
+        "SHELL_WORKDIR_INVALID",
+        "\"workdir\" must be an absolute path",
+      );
+    }
     workdirInput = input.workdir;
   } else if (
     input.workdir === undefined ||
@@ -2113,15 +2153,26 @@ export function checkShell(input, root, config) {
   try {
     workdirReal = fs.realpathSync.native(workdirInput);
   } catch {
-    fail("SHELL_WORKDIR_INVALID");
+    fail(
+      "SHELL_WORKDIR_INVALID",
+      "\"workdir\" does not exist",
+    );
   }
   let workdirStat;
   try {
     workdirStat = fs.statSync(workdirReal);
   } catch {
-    fail("SHELL_WORKDIR_INVALID");
+    fail(
+      "SHELL_WORKDIR_INVALID",
+      "\"workdir\" cannot be accessed",
+    );
   }
-  if (!workdirStat.isDirectory()) fail("SHELL_WORKDIR_INVALID");
+  if (!workdirStat.isDirectory()) {
+    fail(
+      "SHELL_WORKDIR_INVALID",
+      "\"workdir\" is not a directory",
+    );
+  }
   if (confineToRoot && !isWithin(rootReal, workdirReal)) fail("SHELL_WORKDIR_OUTSIDE_ROOT");
   const checkout = checkoutRoot(
     rootReal,

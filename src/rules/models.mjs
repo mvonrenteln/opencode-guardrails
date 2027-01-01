@@ -1,3 +1,5 @@
+import { ruleError } from "../errors.mjs";
+
 export const MODEL_RULES = Object.freeze({
   binding: "PRIVACY_MODEL_BINDING",
 });
@@ -18,8 +20,8 @@ function normalizeKey(key) {
   return String(key).toLowerCase().replace(/[-_\s]/g, "");
 }
 
-function fail() {
-  throw new Error(MODEL_RULES.binding);
+function fail(detail) {
+  throw ruleError(MODEL_RULES.binding, detail);
 }
 
 /**
@@ -50,12 +52,18 @@ export function checkModels(input, config) {
       lowerAgentText.includes(needle) ||
       lowerModelValues.some((value) => value.includes(needle));
     if (!matched) continue;
+    if (modelValues.length === 0) {
+      fail(
+        "no model was supplied",
+      );
+    }
     if (
-      modelValues.length === 0 ||
       !Array.isArray(binding.allowedModels) ||
       !modelValues.every((value) => binding.allowedModels.includes(value))
     ) {
-      fail();
+      fail(
+        "supplied model is not allowed",
+      );
     }
   }
 }

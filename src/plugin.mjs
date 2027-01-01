@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { CONFIG_ERROR_PREFIX, DEFAULT_CONFIG_PATH, loadConfig } from "./config.mjs";
+import { ruleError } from "./errors.mjs";
 import { checkModels } from "./rules/models.mjs";
 import { checkPrivacy } from "./rules/privacy.mjs";
 import { SUBAGENT_TOOL, createSessionGuard } from "./rules/sessions.mjs";
@@ -13,7 +14,7 @@ const JSON_POINTER_PATTERN = /^(?:\/(?:[^~]|~[01])*)*$/;
 function resolveRoot(ctx) {
   const directory = ctx?.location?.directory;
   if (typeof directory !== "string" || directory.trim().length === 0) {
-    throw new Error(ROOT_MISSING_RULE);
+    throw ruleError(ROOT_MISSING_RULE);
   }
   let current = resolve(directory);
   for (;;) {
@@ -30,10 +31,14 @@ function normalizeConfigError(error) {
   if (typeof message === "string" && message.startsWith(CONFIG_ERROR_PREFIX)) {
     const pointer = message.slice(CONFIG_ERROR_PREFIX.length);
     if (pointer === "" || JSON_POINTER_PATTERN.test(pointer)) {
-      return new Error(`${CONFIG_ERROR_PREFIX}${pointer}`);
+      return new Error(
+        pointer
+          ? `${CONFIG_ERROR_PREFIX}${pointer}: invalid value`
+          : `${CONFIG_ERROR_PREFIX} invalid file`,
+      );
     }
   }
-  return new Error(`${CONFIG_ERROR_PREFIX}`);
+  return new Error(`${CONFIG_ERROR_PREFIX} invalid file`);
 }
 
 async function disposeRegistrations(registrations) {
