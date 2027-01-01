@@ -1571,6 +1571,11 @@ function handleEnv(args, cwd, ctx) {
       index += 1;
       continue;
     }
+    if (token.startsWith("-C") && token.length > 2) {
+      innerCwd = resolveInsideDir(token.slice(2), cwd, ctx);
+      index += 1;
+      continue;
+    }
     if (token === "-S" || token === "--split-string" || token.startsWith("--split-string=")) {
       if (forbidCompound(ctx)) fail("SHELL_COMPOUND_SYNTAX_FORBIDDEN");
       index += 1;

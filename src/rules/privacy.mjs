@@ -719,6 +719,9 @@ function stripWrappers(tokens, baseCwd, policy) {
     const command = basename(token.replace(/\\/g, "/")).toLowerCase();
     if (command === "env") {
       index += 1;
+      // GNU env applies only the last -C/--chdir, resolved against the cwd this
+      // invocation started in: values must not chain across options.
+      const entryCwd = cwd;
       while (index < tokens.length) {
         const arg = tokens[index];
         if (arg === "--") {
@@ -749,7 +752,7 @@ function stripWrappers(tokens, baseCwd, policy) {
           }
           const dir = tokens[index + 1];
           if (policy) {
-            cwd = assertSafePath(dir, cwd, 0, policy) ?? resolve(cwd, dir.replace(/\\/g, "/"));
+            cwd = assertSafePath(dir, entryCwd, 0, policy) ?? resolve(entryCwd, dir.replace(/\\/g, "/"));
           }
           index += 2;
           continue;
@@ -757,7 +760,15 @@ function stripWrappers(tokens, baseCwd, policy) {
         if (arg.startsWith("--chdir=")) {
           const dir = arg.slice("--chdir=".length);
           if (policy) {
-            cwd = assertSafePath(dir, cwd, 0, policy) ?? resolve(cwd, dir.replace(/\\/g, "/"));
+            cwd = assertSafePath(dir, entryCwd, 0, policy) ?? resolve(entryCwd, dir.replace(/\\/g, "/"));
+          }
+          index += 1;
+          continue;
+        }
+        if (arg.startsWith("-C") && arg.length > 2) {
+          const dir = arg.slice(2);
+          if (policy) {
+            cwd = assertSafePath(dir, entryCwd, 0, policy) ?? resolve(entryCwd, dir.replace(/\\/g, "/"));
           }
           index += 1;
           continue;
@@ -838,6 +849,29 @@ function shellPathCandidate(token) {
 
 const URL_VALUE_OPTIONS = new Set(["--url", "--proxy", "--referer"]);
 
+// wget options whose operand can trigger network access: -B/--base is always a
+// base URI (the origin for resolving relative links from input files), while
+// -i/--input-file may be an external URL but defaults to a local file. Both
+// operands must be screened with the local HTTP policy even though they are
+// consumed as option values.
+const WGET_URL_VALUE_OPTIONS = new Set(["-i", "--input-file", "-B", "--base"]);
+
+// The operand of -i/--input-file is a local file unless it carries an explicit
+// URL scheme or protocol-relative form; bare words such as "urls.local" are
+// filenames, not hosts, and must not be screened by the local HTTP policy.
+function isWgetInputFileUrl(value) {
+  if (typeof value !== "string") return false;
+  const candidate = value.trim();
+  if (candidate.startsWith("//")) return true;
+  return /^(?:https?|wss?):\/\//i.test(candidate);
+}
+
+function screenWgetUrlOperand(option, operand, policy) {
+  if (!WGET_URL_VALUE_OPTIONS.has(option)) return;
+  if ((option === "-i" || option === "--input-file") && !isWgetInputFileUrl(operand)) return;
+  if (isBlockedLocalHttpTarget(operand, policy)) fail(PRIVACY_RULES.localHttp);
+}
+
 const CURL_VALUE_OPTIONS = new Set([
   "-o",
   "--output",
@@ -890,22 +924,36 @@ const CURL_VALUE_OPTIONS = new Set([
   "--dns-servers",
 ]);
 
+// wget options that consume an operand, complete per LC_ALL=C wget --help
+// (GNU Wget 1.21.4). Pure flags such as -H (--span-hosts) and -x
+// (--force-directories) must not be listed here or they would swallow the
+// following input.
 const WGET_VALUE_OPTIONS = new Set([
-  "-O",
-  "--output-document",
+  "-e",
+  "--execute",
   "-o",
   "--output-file",
-  "-P",
-  "--directory-prefix",
+  "-a",
+  "--append-output",
+  "-i",
+  "--input-file",
+  "-B",
+  "--base",
   "-t",
   "--tries",
-  "--timeout",
+  "-O",
+  "--output-document",
   "-T",
-  "-H",
+  "--timeout",
   "--header",
+  "-w",
+  "--wait",
+  "-Q",
+  "--quota",
+  "-P",
+  "--directory-prefix",
   "-U",
   "--user-agent",
-  "-e",
   "--referer",
   "--post-data",
   "--post-file",
@@ -915,20 +963,41 @@ const WGET_VALUE_OPTIONS = new Set([
   "--ca-certificate",
   "--certificate",
   "--private-key",
-  "-x",
   "--proxy",
-  "-i",
-  "--input-file",
-  "-w",
-  "--wait",
   "-A",
   "--accept",
   "-R",
   "--reject",
   "-D",
   "--domains",
-  "--base",
+  "-l",
+  "--level",
+  "-I",
+  "--include-directories",
+  "-X",
+  "--exclude-directories",
 ]);
+
+// Wget short option groups such as "-qihttp://host/x": flags may precede a
+// value-taking option inside one token, and the group ends at that option —
+// any remainder of the token is its attached operand, not further options.
+function checkWgetShortGroup(argument, args, index, policy) {
+  for (let offset = 1; offset < argument.length; offset += 1) {
+    const shortName = "-" + argument[offset];
+    if (!WGET_VALUE_OPTIONS.has(shortName)) continue;
+    const attached = argument.slice(offset + 1);
+    if (attached.length > 0) {
+      screenWgetUrlOperand(shortName, attached, policy);
+      return index;
+    }
+    if (index + 1 < args.length) {
+      index += 1;
+      screenWgetUrlOperand(shortName, args[index], policy);
+    }
+    return index;
+  }
+  return index;
+}
 
 function checkHttpCommand(command, args, policy) {
   const valueOptions = command === "wget" ? WGET_VALUE_OPTIONS : CURL_VALUE_OPTIONS;
@@ -947,11 +1016,29 @@ function checkHttpCommand(command, args, policy) {
       if (isBlockedLocalHttpTarget(argument, policy)) fail(PRIVACY_RULES.localHttp);
       continue;
     }
+    if (!argument.startsWith("--")) {
+      if (command === "wget") {
+        index = checkWgetShortGroup(argument, args, index, policy);
+        continue;
+      }
+      const shortName = argument.slice(0, 2);
+      if (valueOptions.has(shortName) && argument.length > 2) {
+        // Attached value form such as -oVALUE: the operand is part of this token.
+        // Screen it here because an equals split would misread query values inside it.
+        const attached = argument.slice(2);
+        if (command === "wget" && WGET_URL_VALUE_OPTIONS.has(shortName) && isBlockedLocalHttpTarget(attached, policy)) {
+          fail(PRIVACY_RULES.localHttp);
+        }
+        continue;
+      }
+    }
     const equals = argument.indexOf("=");
     if (equals !== -1) {
       const name = argument.slice(0, equals);
-      if (URL_VALUE_OPTIONS.has(name) && isBlockedLocalHttpTarget(argument.slice(equals + 1), policy)) {
-        fail(PRIVACY_RULES.localHttp);
+      if (URL_VALUE_OPTIONS.has(name)) {
+        if (isBlockedLocalHttpTarget(argument.slice(equals + 1), policy)) fail(PRIVACY_RULES.localHttp);
+      } else if (command === "wget") {
+        screenWgetUrlOperand(name, argument.slice(equals + 1), policy);
       }
       continue;
     }
@@ -964,14 +1051,22 @@ function checkHttpCommand(command, args, policy) {
         continue;
       }
       if (valueOptions.has(argument)) {
-        if (index + 1 < args.length) index += 1;
+        if (index + 1 < args.length) {
+          index += 1;
+          if (command === "wget") screenWgetUrlOperand(argument, args[index], policy);
+        }
         continue;
       }
       continue;
     }
     const shortName = argument.slice(0, 2);
     if (valueOptions.has(shortName)) {
-      if (argument.length <= 2 && index + 1 < args.length) index += 1;
+      if (argument.length <= 2 && index + 1 < args.length) {
+        index += 1;
+        if (command === "wget" && WGET_URL_VALUE_OPTIONS.has(shortName) && isBlockedLocalHttpTarget(args[index], policy)) {
+          fail(PRIVACY_RULES.localHttp);
+        }
+      }
       continue;
     }
   }
