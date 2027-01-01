@@ -73,6 +73,33 @@ test("discards the entire facts string on any sensitive hit but keeps restoratio
   assert.ok(!JSON.stringify(result).includes("SYNTHETIC"));
 });
 
+const ISOLATED_CASES = [
+  ["access_token assignment", "access_token=SYNTHETIC_ACCESS"],
+  ["channel_id assignment", "channel_id=SYNTHETIC_CHANNEL"],
+  ["password value on next line", "Password:\nSYNTHETIC_PASSWORD_NEXT_LINE"],
+  ["password assignment", "password=SYNTHETIC_PASSWORD"],
+  ["token assignment", "token=SYNTHETIC_TOKEN"],
+  ["secret value on next line", "Secret:\nSYNTHETIC_SECRET_NEXT_LINE"],
+  ["title continuation across sentences", "Title: First. Synthetic Sunset."],
+  ["title single line", "Title: Synthetic Sunset"],
+  ["standalone password label without compound prefix", "password: xxxxxxxxx"],
+];
+
+for (const [name, snippet] of ISOLATED_CASES) {
+  test(`isolated sensitive case discards the whole facts string: ${name}`, () => {
+    const result = filterFacts(
+      payload({ facts: `p95 was 842 ms. ${snippet}`, incomplete: false }),
+      "log-analyst",
+    );
+    assert.deepEqual(
+      result,
+      { facts: "", incomplete: true, restoration: "none", residual: NO_RESIDUAL },
+      name,
+    );
+    assert.ok(!JSON.stringify(result).includes("SYNTHETIC"), name);
+  });
+}
+
 test("fails closed with the constant fallback for malformed or untrusted input", () => {
   const valid = payload({ facts: "p95 was 842 ms.", incomplete: false, restoration: "restored" });
   const cases = [

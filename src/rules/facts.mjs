@@ -76,7 +76,7 @@ const LEAK_PATTERNS = [
   /\b(?:user(?:name)?|benutzer(?:name)?|channel|kanal|author|autor|creator|ersteller|title|titel|caption|description|beschreibung|filename|dateiname|file\s*name|path|pfad|url|uri|href|email|media|video|post)(?:[\s_-]+(?:id|name))?[\s_-]*[:=]/i,
   /\b[a-z][a-z0-9_-]*[_-]id\b\s*[:=]/i,
   /\btitled\b/i,
-  /\b[a-z][a-z0-9_-]*?(?:access[_-]?token|auth[_-]?token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|password|passwort|passwd|pwd|secret|geheimnis|token|session(?:[_-]?id)?|cookie|authorization|set-cookie)\b["']?\s*[:=]/i,
+  /\b(?:[a-z][a-z0-9_-]*?[_-])?(?:access[_-]?token|auth[_-]?token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|password|passwort|passwd|pwd|secret|geheimnis|token|session(?:[_-]?id)?|cookie|authorization|set-cookie)\b["']?\s*[:=]/i,
   /\battachment\s*(?:file\s*)?[:=]/i,
   /\bBearer\s+\S+/i,
   /\bBasic\s+[A-Za-z0-9+/=]{8,}/,
