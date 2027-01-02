@@ -929,7 +929,10 @@ test("shell-expanded star globs cannot collide with dotfile-anchored protected p
   rejects("shell", { command: "fd -g *.md src", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
   // The token after -g is the glob; a following search-path position must keep
   // its ordinary glob protection (it must not be swallowed as a positional).
-  rejects("shell", { command: "fd -g *.tsx *.pem", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  // "README" has no glob meta, so only the search-path glob can trigger the
+  // block — this distinguishes the search-path regression from the -g glob.
+  rejects("shell", { command: "fd -g README *.pem", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  assert.equal(checkPrivacy("shell", { command: "fd -g README src", workdir: root }, root, secrets), undefined);
   rejects("shell", { command: "tar -cf out.tar --exclude=*.md .", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
   rejects("shell", { command: "git log --oneline -- *.py", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
   rejects("shell", { command: 'git log --oneline -- "*.py"', workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
