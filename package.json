@@ -1,7 +1,7 @@
 {
   "name": "opencode-guardrails",
   "version": "0.1.0",
-  "description": "Fail-closed guardrails plugin for OpenCode V2",
+  "description": "Guardrail plugin for OpenCode V2 with a conservative built-in fallback",
   "type": "module",
   "license": "MIT",
   "engines": {

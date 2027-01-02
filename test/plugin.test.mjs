@@ -152,19 +152,233 @@ test("resolves the project root from a nested subdirectory and honors its config
   });
 });
 
-test("fails closed when no .opencode/guardrails.json exists in any ancestor", async () => {
+test("missing configuration degrades to built-in fallback guardrails instead of rejecting every call", async () => {
   await withProject(undefined, async (dir) => {
-    const subdir = join(dir, "a", "b");
-    await mkdir(subdir, { recursive: true });
-    const { ctx, hooks } = createFakeContext(subdir);
+    await mkdir(join(dir, "sub"), { recursive: true });
+    const warnings = [];
+    const originalWarn = console.warn;
+    console.warn = (...args) => warnings.push(args.map(String).join(" "));
+    const { ctx, hooks } = createFakeContext(dir);
+    let cleanup;
+    try {
+      cleanup = await plugin.setup(ctx);
+      assert.deepEqual([...hooks.keys()].sort(), ["execute.after", "execute.before"]);
+      const before = hooks.get("execute.before");
+      // Repair work must stay possible with a broken configuration: rejecting
+      // every call here once deadlocked submodule repair, because even
+      // "git submodule ..." could not run anymore.
+      assert.doesNotThrow(() =>
+        before({ tool: "shell", input: { command: "git submodule status", workdir: dir } }),
+      );
+      // The fallback relaxes the absolute-workdir requirement so commands
+      // stay runnable without it.
+      assert.doesNotThrow(() => before({ tool: "shell", input: { command: "git submodule status" } }));
+      assert.doesNotThrow(() => before({ tool: "shell", input: { command: "git status", workdir: "sub" } }));
+      assert.doesNotThrow(() => before({ tool: "read", input: { filePath: join(dir, "README.md") } }));
+      // Built-in protection still applies in the fallback.
+      assert.throws(
+        () => before({ tool: "read", input: { filePath: join(dir, ".env") } }),
+        (error) => {
+          assert.ok(error.message.startsWith("PRIVACY_PROTECTED_FILE: "));
+          return true;
+        },
+      );
+      assert.throws(
+        () => before({ tool: "shell", input: { command: "curl http://127.0.0.1:9/health", workdir: dir } }),
+        (error) => {
+          assert.ok(error.message.startsWith("PRIVACY_LOCAL_HTTP: "));
+          return true;
+        },
+      );
+      assert.throws(
+        () => before({ tool: "shell", input: { command: "eval echo hi", workdir: dir } }),
+        (error) => {
+          assert.ok(error.message.startsWith("SHELL_EVAL_FORBIDDEN: "));
+          return true;
+        },
+      );
+      // Exactly one warning per setup, naming the built-in fallback.
+      assert.equal(warnings.length, 1);
+      assert.ok(warnings[0].includes("GUARDRAILS_CONFIG_INVALID"));
+      assert.ok(warnings[0].includes("built-in fallback"));
+    } finally {
+      console.warn = originalWarn;
+      await cleanup?.();
+    }
+  });
+});
+
+test("invalid configuration degrades to built-in fallback guardrails without leaking values", async () => {
+  const cases = [
+    ["{ not json SECRET_JSON", []],
+    [
+      { version: 1, sessions: { maxContinuations: "SECRET_MAX" } },
+      ["SECRET_MAX"],
+    ],
+    [
+      { version: 1, extends: "SECRET_PRESET" },
+      ["SECRET_PRESET"],
+    ],
+    [
+      { version: 1, models: { enabled: true, bindings: [{ match: "sample-agent", allowedModels: ["m"], baseUrl: "SECRET_URL" }] } },
+      ["SECRET_URL"],
+    ],
+    [
+      // An ordinary secret-like unknown key must not reach the warning text
+      // either (review regression F-02: schema-aware pointer sanitization).
+      { version: 1, privacy: { GITHUB_TOKEN: "SECRET_TOKEN_VALUE" } },
+      ["SECRET_TOKEN_VALUE", "GITHUB_TOKEN"],
+    ],
+    [
+      // Unknown keys are arbitrary user input: the warning must report them
+      // at the nearest safe parent and never echo the key or its control
+      // characters (review regression F-02).
+      { version: 1, sessions: { "SECRET_UNKNOWN_KEY\nEVIL": 1 } },
+      ["SECRET_UNKNOWN_KEY", "EVIL"],
+    ],
+  ];
+
+  for (const [config, secrets] of cases) {
+    await withProject(config, async (dir) => {
+      const warnings = [];
+      const originalWarn = console.warn;
+      console.warn = (...args) => warnings.push(args.map(String).join(" "));
+      const { ctx, hooks } = createFakeContext(dir);
+      let cleanup;
+      try {
+        cleanup = await plugin.setup(ctx);
+        assert.deepEqual([...hooks.keys()].sort(), ["execute.after", "execute.before"]);
+        const before = hooks.get("execute.before");
+        const after = hooks.get("execute.after");
+        // Benign calls pass: the plugin must not block the repair path.
+        assert.doesNotThrow(() =>
+          before({ tool: "shell", input: { command: "git status", workdir: dir } }),
+        );
+        assert.doesNotThrow(() => before({ tool: "read", input: { path: "/tmp/SECRET_PATH" } }));
+        // Protection still applies, and errors never echo input values.
+        assert.throws(
+          () => before({ tool: "read", input: { filePath: join(dir, "SECRET_DIR", ".env") } }),
+          (error) => {
+            assert.ok(error.message.startsWith("PRIVACY_PROTECTED_FILE: "));
+            for (const secret of [...secrets, "SECRET_PATH", "SECRET_DIR"]) {
+              assert.ok(!error.message.includes(secret));
+            }
+            return true;
+          },
+        );
+        assert.doesNotThrow(() => after({ tool: "shell", input: { command: "pwd" } }));
+        // Exactly one warning per setup; it never echoes configuration
+        // values, unknown keys, or control characters.
+        assert.equal(warnings.length, 1);
+        const warning = warnings[0];
+        assert.ok(warning.includes("GUARDRAILS_CONFIG_INVALID"));
+        assert.ok(warning.includes("built-in fallback"));
+        for (const secret of secrets) {
+          assert.ok(!warning.includes(secret));
+        }
+        assert.ok(!/[\u0000-\u001f\u007f]/.test(warning));
+      } finally {
+        console.warn = originalWarn;
+        await cleanup?.();
+      }
+    });
+  }
+});
+
+test("built-in fallback enforces confinement, session limits, and denied privileged routes", async () => {
+  await withProject(undefined, async (dir) => {
+    const { ctx, hooks } = createFakeContext(dir);
     const cleanup = await plugin.setup(ctx);
     try {
       const before = hooks.get("execute.before");
+      const after = hooks.get("execute.after");
+      // Confinement still applies: workdirs outside the project root are rejected.
       assert.throws(
-        () => before({ tool: "read", input: { filePath: "/tmp/SECRET_PATH" } }),
+        () => before({ tool: "shell", input: { command: "git status", workdir: "/tmp" } }),
         (error) => {
-          assert.ok(error.message.startsWith("GUARDRAILS_CONFIG_INVALID:"));
-          assert.ok(!error.message.includes("SECRET_PATH"));
+          assert.ok(error.message.startsWith("SHELL_WORKDIR_OUTSIDE_ROOT"));
+          return true;
+        },
+      );
+      // Restricted shell constructs stay forbidden.
+      assert.throws(
+        () => before({ tool: "shell", input: { command: "echo $(whoami)", workdir: dir } }),
+        (error) => {
+          assert.ok(error.message.startsWith("SHELL_COMMAND_SUBSTITUTION_FORBIDDEN"));
+          return true;
+        },
+      );
+      assert.throws(
+        () => before({ tool: "shell", input: { command: "git stash", workdir: dir } }),
+        (error) => {
+          assert.ok(error.message.startsWith("SHELL_GIT_STASH_FORBIDDEN"));
+          return true;
+        },
+      );
+      // No package manager is allowed in the fallback.
+      assert.throws(
+        () => before({ tool: "shell", input: { command: "npm test", workdir: dir } }),
+        (error) => {
+          assert.ok(error.message.startsWith("SHELL_PACKAGE_MANAGER_FORBIDDEN"));
+          return true;
+        },
+      );
+      // Broad searches from the project root stay blocked.
+      assert.throws(
+        () => before({ tool: "shell", input: { command: "grep -rn TODO .", workdir: dir } }),
+        (error) => {
+          assert.ok(error.message.startsWith("PRIVACY_BROAD_SEARCH"));
+          return true;
+        },
+      );
+      // Prompt-leak protection stays active for subagent prompts.
+      assert.throws(
+        () => before(spawnBefore({ prompt: "token 1234567890123456" })),
+        (error) => {
+          assert.ok(error.message.startsWith("PRIVACY_PROMPT_LEAK"));
+          return true;
+        },
+      );
+      // local_diagnosis and the specialist/browser routes stay denied while
+      // the project's localAccess is unknown.
+      assert.throws(
+        () =>
+          before({
+            tool: "local_diagnosis",
+            agent: "coordinator",
+            input: { role: "log-analyst", question: "status?" },
+          }),
+        (error) => {
+          assert.ok(error.message.startsWith("LOCAL_DIAGNOSIS_NOT_ALLOWED"));
+          return true;
+        },
+      );
+      assert.throws(
+        () => before(spawnBefore({ inputAgent: "log-analyst", prompt: "plain prompt" })),
+        (error) => {
+          assert.ok(error.message.startsWith("LOCAL_ACCESS_AGENT_NOT_ALLOWED"));
+          return true;
+        },
+      );
+      assert.throws(
+        () => before({ tool: "browser_snapshot", input: {} }),
+        (error) => {
+          assert.ok(error.message.startsWith("BROWSER_AGENT_NOT_ALLOWED"));
+          return true;
+        },
+      );
+      // Session continuation limits apply with the fallback default (1).
+      const spawn = spawnBefore({ id: "call_fallback_spawn", prompt: "plain prompt" });
+      before(spawn);
+      after(completedAfter(spawn, CHILD_SESSION));
+      const first = continuationEvent({ id: "call_fallback_first", prompt: "plain prompt" });
+      before(first);
+      after(completedAfter(first));
+      const second = continuationEvent({ id: "call_fallback_second", prompt: "plain prompt" });
+      assert.throws(
+        () => before(second),
+        (error) => {
+          assert.ok(error.message.startsWith(SESSION_RULES.CONTINUATION_LIMIT));
           return true;
         },
       );
@@ -172,65 +386,6 @@ test("fails closed when no .opencode/guardrails.json exists in any ancestor", as
       await cleanup();
     }
   });
-});
-
-test("invalid or missing config fails closed on every tool call without leaking values", async () => {
-  const cases = [
-    [undefined, "", []],
-    ["{ not json SECRET_JSON", "", ["SECRET_JSON"]],
-    [
-      { version: 1, sessions: { maxContinuations: "SECRET_MAX" } },
-      "/sessions/maxContinuations",
-      ["SECRET_MAX"],
-    ],
-    [
-      { version: 1, extends: "SECRET_PRESET" },
-      "/extends",
-      ["SECRET_PRESET"],
-    ],
-    [
-      { version: 1, models: { enabled: true, bindings: [{ match: "sample-agent", allowedModels: ["m"], baseUrl: "SECRET_URL" }] } },
-      "/models/bindings/0/baseUrl",
-      ["SECRET_URL"],
-    ],
-  ];
-
-  for (const [config, pointer, secrets] of cases) {
-    await withProject(config, async (dir) => {
-      const { ctx, hooks, disposed } = createFakeContext(dir);
-      const cleanup = await plugin.setup(ctx);
-      try {
-        assert.deepEqual([...hooks.keys()].sort(), ["execute.after", "execute.before"]);
-        const before = hooks.get("execute.before");
-        const after = hooks.get("execute.after");
-        for (const event of [
-          { tool: "read", input: { path: "/tmp/SECRET_PATH" } },
-          { tool: "shell", input: { command: "echo SECRET_COMMAND" } },
-          { tool: "subagent", input: { agent: "local", model: "SECRET_MODEL" } },
-        ]) {
-          assert.throws(
-            () => before(event),
-            (error) => {
-              assert.ok(error instanceof Error);
-              assert.ok(
-                error.message.startsWith(
-                  `GUARDRAILS_CONFIG_INVALID:${pointer}${pointer ? ": " : " "}`,
-                ),
-              );
-              for (const secret of [...secrets, "SECRET_PATH", "SECRET_COMMAND", "SECRET_MODEL"]) {
-                assert.ok(!error.message.includes(secret));
-              }
-              return true;
-            },
-          );
-        }
-        assert.doesNotThrow(() => after({ tool: "shell", input: { command: "pwd" } }));
-      } finally {
-        await cleanup();
-      }
-      assert.deepEqual(disposed.sort(), ["execute.after", "execute.before"]);
-    });
-  }
 });
 
 test("plugin enforces continuation bindings end to end and respects maxContinuations", async () => {

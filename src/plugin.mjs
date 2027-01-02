@@ -1,6 +1,12 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { CONFIG_ERROR_PREFIX, DEFAULT_CONFIG_PATH, loadConfig } from "./config.mjs";
+import {
+  CONFIG_ERROR_PREFIX,
+  DEFAULT_CONFIG_PATH,
+  loadConfig,
+  loadFallbackConfig,
+  sanitizeConfigPointer,
+} from "./config.mjs";
 import { ruleError } from "./errors.mjs";
 import { checkBrowser } from "./rules/browser.mjs";
 import { checkModels } from "./rules/models.mjs";
@@ -106,8 +112,13 @@ function resolveRoot(ctx) {
 function normalizeConfigError(error) {
   const message = error?.message;
   if (typeof message === "string" && message.startsWith(CONFIG_ERROR_PREFIX)) {
-    const pointer = message.slice(CONFIG_ERROR_PREFIX.length);
-    if (pointer === "" || JSON_POINTER_PATTERN.test(pointer)) {
+    const rawPointer = message.slice(CONFIG_ERROR_PREFIX.length);
+    if (rawPointer === "" || JSON_POINTER_PATTERN.test(rawPointer)) {
+      // Defense in depth: only known schema components and array indices may
+      // reach the warning text. Anything else truncates at the nearest safe
+      // parent, so arbitrary configuration keys or control characters can
+      // never be echoed into logs.
+      const pointer = sanitizeConfigPointer(rawPointer);
       return new Error(
         pointer
           ? `${CONFIG_ERROR_PREFIX}${pointer}: invalid value`
@@ -143,9 +154,11 @@ function createCleanup(registrations, sessions) {
 }
 
 /**
- * Snapshot configuration at setup and register both execution hooks. Invalid
- * configuration rejects every before call; this guarantee requires a loaded
- * plugin. Cleanup releases registrations and discards in-memory session state.
+ * Snapshot configuration at setup and register both execution hooks. A
+ * missing or invalid configuration degrades to the conservative built-in
+ * fallback instead of rejecting every call, so repair work (fixing the
+ * configuration, repairing Git submodules) stays possible. Cleanup releases
+ * registrations and discards in-memory session state.
  */
 const plugin = {
   id: PLUGIN_ID,
@@ -159,25 +172,21 @@ const plugin = {
     } catch (error) {
       configError = normalizeConfigError(error);
     }
-
-    const registrations = [];
+    const usingFallback = configError !== null;
 
     if (configError !== null) {
-      try {
-        registrations.push(
-          await ctx.tool.hook("execute.before", () => {
-            throw new Error(configError.message);
-          }),
-        );
-        registrations.push(
-          await ctx.tool.hook("execute.after", () => {}),
-        );
-      } catch (error) {
-        await disposeRegistrations(registrations);
-        throw error;
-      }
-      return createCleanup(registrations, null);
+      // A broken configuration must not block the very tools needed to
+      // repair it: rejecting every call here once deadlocked submodule
+      // repair, because even "git submodule ..." could not run anymore.
+      // Degrade to the conservative built-in fallback and surface the
+      // configuration error instead.
+      config = loadFallbackConfig();
+      console.warn(
+        `[opencode-guardrails] ${configError.message}; enforcing built-in fallback guardrails until the configuration is fixed`,
+      );
     }
+
+    const registrations = [];
 
     const sessions = config.sessions.enabled
       ? createSessionGuard({ maxContinuations: config.sessions.maxContinuations })
@@ -190,12 +199,13 @@ const plugin = {
             checkLocalDiagnosis(event, root, config);
             return;
           }
-          if (config.localAccess) {
-            // Native browser tools are never exposed with localAccess: the
-            // privileged adapter stays private to local_diagnosis. There is
-            // no native raw specialist session either, so specialist tool
-            // use and delegation to a specialist are denied outright; the
-            // only route to a specialist role is local_diagnosis above.
+          // With localAccess the privileged adapter stays private to
+          // local_diagnosis, so native browser tools and specialist delegation
+          // are denied outright; the only route to a specialist role is
+          // local_diagnosis above. While the built-in fallback is enforced the
+          // project's localAccess is unknown: apply the same restrictions
+          // conservatively instead of silently dropping them.
+          if (usingFallback || config.localAccess) {
             checkBrowser(event);
             const specialistCaller = isSpecialistAgent(event.agent);
             const specialistDelegation =

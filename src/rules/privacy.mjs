@@ -1,6 +1,6 @@
 import { lstatSync, readlinkSync } from "node:fs";
 import { basename, isAbsolute, resolve, sep } from "node:path";
-import { ruleError } from "../errors.mjs";
+import { failRule, ruleError } from "../errors.mjs";
 import { globToRegExp } from "../glob.mjs";
 import { isLocalHostname, normalizeHost } from "./local-host.mjs";
 
@@ -11,6 +11,11 @@ export const PRIVACY_RULES = Object.freeze({
   promptLeak: "PRIVACY_PROMPT_LEAK",
   localHttp: "PRIVACY_LOCAL_HTTP",
 });
+
+// Static call-site detail for protected-file blocks caused by shell-glob
+// overlap. The generic "file is protected" cause reads like a concrete file
+// was named, which confuses callers: the glob itself is the cause.
+const PROTECTED_FILE_GLOB_DETAIL = "glob may match a protected file";
 
 function fail(rule, detail) {
   throw ruleError(rule, detail);
@@ -242,9 +247,21 @@ function ruleForPathText(value, policy) {
   return null;
 }
 
-function shellGlobMatchesProtected(base, matchers) {
+function shellGlobMatchesProtected(base, matchers, shellExpanded) {
   if (isAllStars(base)) return matchers.length > 0;
+  // shellExpanded marks a wildcard that an ordinary shell expands as a
+  // pathname argument: unquoted and not in a program-pattern position. POSIX
+  // shell expansion never matches a leading "." with a "*" or "**" pattern
+  // unless the pattern itself starts with ".", so dotfile-anchored protected
+  // patterns cannot be hit by such globs even though the purely lexical
+  // overlap check below would consider them overlapping. Everywhere else the
+  // conservative overlap check stays in force: quoted patterns are passed to
+  // the receiving program, and unmatched patterns are passed through by the
+  // shell unchanged, while program matchers such as find -name, grep
+  // --include, tar --exclude, and Git pathspecs do match leading dots.
+  const globMatchesDotNames = !shellExpanded || !base.startsWith("*");
   for (const matcher of matchers) {
+    if (!globMatchesDotNames && matcher.basename.startsWith(".")) continue;
     if (globsOverlap(matcher.basename, base)) return true;
   }
   return false;
@@ -257,17 +274,20 @@ function tokenSegments(text) {
     .filter((segment) => segment.length > 0);
 }
 
-function ruleForTokenText(value, policy) {
+function ruleForTokenText(value, policy, shellExpanded) {
   if (/^(?:https?|ftp):\/\//i.test(value)) return null;
   const text = decodePathText(value).replace(/\\/g, "/");
   if (policy.pathComponentRegex && policy.pathComponentRegex.test(text)) {
     return PRIVACY_RULES.sensitivePath;
   }
   for (const segment of tokenSegments(text)) {
-    if (matchesBlockedFile(segment, policy.fileMatchers)) return PRIVACY_RULES.protectedFile;
-    const literal = segment.replace(/[*?{}[\]!$\\]/g, "");
-    if (hasMeta(segment) && literal.length > 0 && shellGlobMatchesProtected(segment, policy.fileMatchers)) {
+    if (matchesBlockedFile(segment, policy.fileMatchers)) {
+      if (hasMeta(segment)) failRule(PRIVACY_RULES.protectedFile, PROTECTED_FILE_GLOB_DETAIL);
       return PRIVACY_RULES.protectedFile;
+    }
+    const literal = segment.replace(/[*?{}[\]!$\\]/g, "");
+    if (hasMeta(segment) && literal.length > 0 && shellGlobMatchesProtected(segment, policy.fileMatchers, shellExpanded)) {
+      failRule(PRIVACY_RULES.protectedFile, PROTECTED_FILE_GLOB_DETAIL);
     }
   }
   return null;
@@ -818,14 +838,13 @@ function commandName(token) {
   return basename(token.replace(/\\/g, "/")).toLowerCase().replace(/\.exe$/, "");
 }
 
-function shellGlobRule(value, policy) {
-  if (typeof value !== "string" || !hasMeta(value)) return null;
+function checkShellGlob(value, policy, shellExpanded) {
+  if (typeof value !== "string" || !hasMeta(value)) return;
   const normalized = decodePathText(value).replace(/\\/g, "/");
   const base = normalized.split("/").pop() ?? "";
-  if (base.length > 0 && shellGlobMatchesProtected(base, policy.fileMatchers)) {
-    return PRIVACY_RULES.protectedFile;
+  if (base.length > 0 && shellGlobMatchesProtected(base, policy.fileMatchers, shellExpanded)) {
+    failRule(PRIVACY_RULES.protectedFile, PROTECTED_FILE_GLOB_DETAIL);
   }
-  return null;
 }
 
 function shellPathCandidate(token) {
@@ -1347,9 +1366,61 @@ function checkShellSegmentSearch(tokens, cwd, root, depth, policy) {
   }
 }
 
+// Options whose value the receiving program interprets as a glob pattern
+// instead of a pathname. Their matchers match file names with a leading "."
+// (verified against GNU findutils, GNU grep, GNU tar, and Git), and the shell
+// passes unmatched patterns through unchanged, so values in these positions
+// keep the conservative overlap check regardless of quoting.
+const GENERIC_PATTERN_OPTIONS = new Set(["include", "exclude", "exclude-dir", "glob", "filter"]);
+const FIND_PATTERN_OPTIONS = new Set(["name", "iname", "path", "ipath", "regex", "iregex"]);
+const SHORT_PATTERN_OPTIONS = new Set(["g"]);
+
+function markPatternOptionTokens(segment, offset, args, command, patternTokens, patternValues) {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg.startsWith("--")) {
+      const equals = arg.indexOf("=");
+      const name = equals === -1 ? arg.slice(2) : arg.slice(2, equals);
+      if (!GENERIC_PATTERN_OPTIONS.has(name)) continue;
+      if (equals !== -1) {
+        const token = segment[offset + index];
+        if (token) patternTokens.add(token);
+      } else if (index + 1 < args.length) {
+        const valueToken = segment[offset + index + 1];
+        if (valueToken) patternTokens.add(valueToken);
+      }
+      continue;
+    }
+    if (!arg.startsWith("-") || arg.length < 2) continue;
+    const body = arg.slice(1);
+    const options =
+      command === "find"
+        ? [...FIND_PATTERN_OPTIONS, ...SHORT_PATTERN_OPTIONS]
+        : [...SHORT_PATTERN_OPTIONS];
+    for (const option of options) {
+      if (body === option) {
+        if (index + 1 < args.length) {
+          const valueToken = segment[offset + index + 1];
+          if (valueToken) patternTokens.add(valueToken);
+        }
+      } else if (body.startsWith(option) && body.length > option.length) {
+        // Attached short form like -namePATTERN or -gPATTERN: the glob is
+        // embedded after the option name, so the checked value is the rest.
+        const token = segment[offset + index];
+        if (token) {
+          patternTokens.add(token);
+          patternValues.set(token, body.slice(option.length));
+        }
+      }
+    }
+  }
+}
+
 function shellPatternTokens(segments) {
   const skipped = new Set();
   const gitPathspecs = new Map();
+  const patternTokens = new Set();
+  const patternValues = new Map();
   for (const segment of segments) {
     const words = segment.map((token) => token.value);
     const { tokens: stripped } = stripWrappers(words);
@@ -1362,15 +1433,20 @@ function shellPatternTokens(segments) {
       while (args[index]?.startsWith("-")) {
         index += ["-C", "-c"].includes(args[index]) ? 2 : 1;
       }
-      if (!["diff", "status", "log", "show", "ls-files"].includes(args[index])) continue;
+      // Every Git subcommand accepts pathspecs after "--", and Git pathspec
+      // matching matches leading dots, so all of them are program-pattern
+      // positions. "--no-index" compares local file paths instead, which are
+      // ordinary pathname arguments.
       const separator = args.indexOf("--", index + 1);
       if (separator < 0 || args.slice(index + 1, separator).includes("--no-index")) continue;
       /* Strip long magic or short signatures with an optional terminating colon. */
       for (const token of segment.slice(offset + separator + 1)) {
         gitPathspecs.set(token, token.value.replace(/^:(?:\([^)]*\)|[/!^]*:?)/, ""));
+        patternTokens.add(token);
       }
       continue;
     }
+    markPatternOptionTokens(segment, offset, args, command, patternTokens, patternValues);
     let parsed = null;
     if (command === "grep" || command === "egrep" || command === "fgrep") {
       parsed = parseGrepLike(args, { recursiveDefault: false, valueFlags: new Set(["m", "A", "B", "C", "D", "d"]) });
@@ -1393,14 +1469,14 @@ function shellPatternTokens(segments) {
       if (token) skipped.add(token);
     }
   }
-  return { skipped, gitPathspecs };
+  return { skipped, gitPathspecs, patternTokens, patternValues };
 }
 
 function checkShellCommandText(command, cwd, root, depth = 0, policy) {
   if (depth > 8) return;
   const tokens = tokenizeShell(command);
   const segments = splitSegments(tokens);
-  const { skipped, gitPathspecs } = shellPatternTokens(segments);
+  const { skipped, gitPathspecs, patternTokens, patternValues } = shellPatternTokens(segments);
 
   const tokenChunks = new Map();
   let chunk = 0;
@@ -1455,12 +1531,21 @@ function checkShellCommandText(command, cwd, root, depth = 0, policy) {
   }
 
   for (const token of tokens) {
-    if (token.type !== "word" || skipped.has(token)) continue;
-    const value = gitPathspecs.get(token) ?? token.value;
-    const rule = ruleForTokenText(value, policy);
+    // A token marked as a program-pattern position is checked even when a
+    // grep-like parser classified it as a search pattern (for example fd -g,
+    // whose glob value must not be treated as a positional expression).
+    if (token.type !== "word" || (skipped.has(token) && !patternTokens.has(token))) continue;
+    const value = gitPathspecs.get(token) ?? patternValues.get(token) ?? token.value;
+    // The dotfile exemption applies only to wildcards an ordinary shell
+    // expands as pathname arguments: unquoted and not in a program-pattern
+    // position (find -name, grep --include, Git pathspecs, ...). Unmatched
+    // patterns are passed through by the shell unchanged and those program
+    // matchers do match leading dots, so every other position, quoted values
+    // included, keeps the conservative overlap check.
+    const shellExpanded = token.shellGlob && !patternTokens.has(token);
+    const rule = ruleForTokenText(value, policy, shellExpanded);
     if (rule) fail(rule);
-    const globRule = gitPathspecs.has(token) && !token.shellGlob ? null : shellGlobRule(value, policy);
-    if (globRule) fail(globRule);
+    if (!(gitPathspecs.has(token) && !token.shellGlob)) checkShellGlob(value, policy, shellExpanded);
     const candidate = shellPathCandidate(value);
     const tokenCwd = tokenCwds.get(token) ?? cwd;
     if (candidate) assertSafePath(candidate, tokenCwd, 0, policy);
