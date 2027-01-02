@@ -926,6 +926,7 @@ test("shell-expanded star globs cannot collide with dotfile-anchored protected p
   rejects("shell", { command: "grep -r --include *.md TODO src", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
   rejects("shell", { command: "rg -g *.md TODO src", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
   rejects("shell", { command: "rg -g*.md TODO src", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: "fd -g *.md src", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
   rejects("shell", { command: "tar -cf out.tar --exclude=*.md .", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
   rejects("shell", { command: "git log --oneline -- *.py", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
   rejects("shell", { command: 'git log --oneline -- "*.py"', workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);

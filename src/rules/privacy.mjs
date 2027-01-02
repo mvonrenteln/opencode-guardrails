@@ -1459,7 +1459,7 @@ function shellPatternTokens(segments) {
     } else if (command === "fd") {
       parsed = parseGrepLike(args, {
         recursiveDefault: true,
-        valueFlags: new Set(["t", "e", "E", "d", "x", "X", "c", "j", "S", "o"]),
+        valueFlags: new Set(["g", "t", "e", "E", "d", "x", "X", "c", "j", "S", "o"]),
       });
     } else {
       continue;
@@ -1531,7 +1531,10 @@ function checkShellCommandText(command, cwd, root, depth = 0, policy) {
   }
 
   for (const token of tokens) {
-    if (token.type !== "word" || skipped.has(token)) continue;
+    // A token marked as a program-pattern position is checked even when a
+    // grep-like parser classified it as a search pattern (for example fd -g,
+    // whose glob value must not be treated as a positional expression).
+    if (token.type !== "word" || (skipped.has(token) && !patternTokens.has(token))) continue;
     const value = gitPathspecs.get(token) ?? patternValues.get(token) ?? token.value;
     // The dotfile exemption applies only to wildcards an ordinary shell
     // expands as pathname arguments: unquoted and not in a program-pattern

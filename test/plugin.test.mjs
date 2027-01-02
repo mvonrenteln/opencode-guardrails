@@ -224,6 +224,12 @@ test("invalid configuration degrades to built-in fallback guardrails without lea
       ["SECRET_URL"],
     ],
     [
+      // An ordinary secret-like unknown key must not reach the warning text
+      // either (review regression F-02: schema-aware pointer sanitization).
+      { version: 1, privacy: { GITHUB_TOKEN: "SECRET_TOKEN_VALUE" } },
+      ["SECRET_TOKEN_VALUE", "GITHUB_TOKEN"],
+    ],
+    [
       // Unknown keys are arbitrary user input: the warning must report them
       // at the nearest safe parent and never echo the key or its control
       // characters (review regression F-02).

@@ -75,6 +75,35 @@ const PROMPT_LEAK_KEYS = new Set(["enabled"]);
 const BINDING_KEYS = new Set(["match", "allowedModels", "baseUrl"]);
 const LOCAL_ACCESS_KEYS = new Set(["models", "baseURL", "logRoots", "liveOrigins"]);
 
+// Every legitimate JSON Pointer component: the known schema field names and
+// array indices. Error pointers are sanitized with this set before they reach
+// warning logs, so arbitrary configuration keys (arbitrary user input,
+// possibly with control characters or secret-like names) can never be echoed.
+const CONFIG_POINTER_COMPONENTS = new Set([
+  ...TOP_LEVEL_KEYS,
+  ...GROUP_KEYS.sessions,
+  ...GROUP_KEYS.shell,
+  ...GROUP_KEYS.commands,
+  ...GROUP_KEYS.privacy,
+  ...GROUP_KEYS.models,
+  ...RUNNER_KEYS,
+  ...LOCAL_HTTP_KEYS,
+  ...SECRETS_KEYS,
+  ...PROMPT_LEAK_KEYS,
+  ...BINDING_KEYS,
+  ...LOCAL_ACCESS_KEYS,
+]);
+
+export function sanitizeConfigPointer(pointer) {
+  if (pointer === "") return "";
+  const safe = [];
+  for (const component of pointer.split("/").slice(1)) {
+    if (!/^\d+$/.test(component) && !CONFIG_POINTER_COMPONENTS.has(component)) break;
+    safe.push(component);
+  }
+  return safe.length === 0 ? "" : `/${safe.join("/")}`;
+}
+
 const LOCAL_MODEL_SEGMENT = "[^\\s/*?\\[\\]{}\\\\]+";
 const LOCAL_MODEL_RE = new RegExp(`^${LOCAL_MODEL_SEGMENT}/${LOCAL_MODEL_SEGMENT}$`);
 const PROTECTED_LOG_ROOT_RE =

@@ -7,6 +7,7 @@ import {
   loadConfig,
   mergeConfig,
   resolveConfig,
+  sanitizeConfigPointer,
   validateConfig,
 } from "../src/config.mjs";
 import { PRESETS } from "../src/presets.mjs";
@@ -550,4 +551,17 @@ test("all configuration errors follow the pointer-only error format", () => {
       return true;
     });
   }
+});
+
+test("config pointer sanitization keeps only known schema components and indices", () => {
+  assert.equal(sanitizeConfigPointer(""), "");
+  assert.equal(sanitizeConfigPointer("/sessions/maxContinuations"), "/sessions/maxContinuations");
+  assert.equal(sanitizeConfigPointer("/commands/runner/packageDirs/1"), "/commands/runner/packageDirs/1");
+  assert.equal(sanitizeConfigPointer("/localAccess/models/0/baseUrl"), "/localAccess/models/0/baseUrl");
+  assert.equal(sanitizeConfigPointer("/$schema"), "/$schema");
+  // Unknown, secret-like, or control-character components truncate the pointer.
+  assert.equal(sanitizeConfigPointer("/privacy/GITHUB_TOKEN"), "/privacy");
+  assert.equal(sanitizeConfigPointer("/SECRET_TOKEN"), "");
+  assert.equal(sanitizeConfigPointer("/sessions/maxContinuations\n"), "/sessions");
+  assert.equal(sanitizeConfigPointer("/unknownGroup/extra"), "");
 });

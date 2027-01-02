@@ -1,6 +1,12 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { CONFIG_ERROR_PREFIX, DEFAULT_CONFIG_PATH, loadConfig, loadFallbackConfig } from "./config.mjs";
+import {
+  CONFIG_ERROR_PREFIX,
+  DEFAULT_CONFIG_PATH,
+  loadConfig,
+  loadFallbackConfig,
+  sanitizeConfigPointer,
+} from "./config.mjs";
 import { ruleError } from "./errors.mjs";
 import { checkBrowser } from "./rules/browser.mjs";
 import { checkModels } from "./rules/models.mjs";
@@ -11,7 +17,6 @@ import { checkShell } from "./rules/shell.mjs";
 const PLUGIN_ID = "opencode-guardrails";
 const ROOT_MISSING_RULE = "GUARDRAILS_ROOT_MISSING";
 const JSON_POINTER_PATTERN = /^(?:\/(?:[^~]|~[01])*)*$/;
-const POINTER_COMPONENT_PATTERN = /^[\w$-]+$/;
 
 export const LOCAL_DIAGNOSIS_TOOL = "local_diagnosis";
 export const LOCAL_ACCESS_RULES = Object.freeze({
@@ -102,16 +107,6 @@ function resolveRoot(ctx) {
     current = parent;
   }
   return resolve(directory);
-}
-
-function sanitizeConfigPointer(pointer) {
-  if (pointer === "") return "";
-  const safe = [];
-  for (const component of pointer.split("/").slice(1)) {
-    if (!POINTER_COMPONENT_PATTERN.test(component)) break;
-    safe.push(component);
-  }
-  return safe.length === 0 ? "" : `/${safe.join("/")}`;
 }
 
 function normalizeConfigError(error) {
