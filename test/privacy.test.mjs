@@ -900,16 +900,20 @@ test("wildcard overlap accounts for ? wildcards without overblocking harmless pa
   assert.equal(checkPrivacy("shell", { command: "cat ?.txt" }, root, custom), undefined);
 });
 
-test("star-prefixed shell globs cannot collide with dotfile-anchored protected patterns", () => {
+test("shell-expanded star globs cannot collide with dotfile-anchored protected patterns", () => {
   const secrets = makeConfig({ secrets: { protectedFiles: [".env", ".env.*", "*.pem", "*.key"] } });
-  // POSIX shell expansion never matches a leading "." with a "*" or "**"
-  // pattern unless the pattern itself starts with ".", so these globs cannot
-  // hit ".env"/".env.*" and must pass despite the lexical overlap.
+  // Unquoted, shell-expanded globs never match a leading "." in POSIX shells,
+  // so these cannot hit ".env"/".env.*" and must pass despite the lexical overlap.
   assert.equal(checkPrivacy("shell", { command: "wc -l docs/*.md", workdir: root }, root, secrets), undefined);
-  assert.equal(checkPrivacy("shell", { command: "find src -name '*.jsx'", workdir: root }, root, secrets), undefined);
-  assert.equal(checkPrivacy("shell", { command: 'git log --oneline -- "*.py"', workdir: root }, root, secrets), undefined);
+  assert.equal(checkPrivacy("shell", { command: "git log --oneline -- *.py", workdir: root }, root, secrets), undefined);
   assert.equal(checkPrivacy("shell", { command: "wc -l web/src/*.tsx", workdir: root }, root, secrets), undefined);
   assert.equal(checkPrivacy("shell", { command: "cat **.md", workdir: root }, root, secrets), undefined);
+  // Quoted patterns are interpreted by the receiving program, and program
+  // matchers such as find -name do match leading dots: keep the conservative
+  // overlap check for them (review regression: find -name with -exec cat).
+  rejects("shell", { command: "find src -name '*.md'", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: "find src -name '*.md' -exec cat {} +", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: 'git log --oneline -- "*.py"', workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
   // Globs that can still hit protected patterns stay blocked.
   rejects("shell", { command: "cat *.pem", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
   rejects("shell", { command: "cat *.key", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
@@ -925,7 +929,18 @@ test("protected-file glob conflicts carry the glob-specific cause", () => {
     (error) => {
       assert.equal(
         error.message,
-        "PRIVACY_PROTECTED_FILE: shell glob may expand to a protected file",
+        "PRIVACY_PROTECTED_FILE: glob may match a protected file",
+      );
+      return true;
+    },
+  );
+  // Quoted, program-interpreted patterns keep the same glob cause.
+  assert.throws(
+    () => checkPrivacy("shell", { command: "find src -name '*.md'", workdir: root }, root, secrets),
+    (error) => {
+      assert.equal(
+        error.message,
+        "PRIVACY_PROTECTED_FILE: glob may match a protected file",
       );
       return true;
     },

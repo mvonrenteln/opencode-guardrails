@@ -15,7 +15,7 @@ export const PRIVACY_RULES = Object.freeze({
 // Static call-site detail for protected-file blocks caused by shell-glob
 // overlap. The generic "file is protected" cause reads like a concrete file
 // was named, which confuses callers: the glob itself is the cause.
-const PROTECTED_FILE_GLOB_DETAIL = "shell glob may expand to a protected file";
+const PROTECTED_FILE_GLOB_DETAIL = "glob may match a protected file";
 
 function fail(rule, detail) {
   throw ruleError(rule, detail);
@@ -247,13 +247,17 @@ function ruleForPathText(value, policy) {
   return null;
 }
 
-function shellGlobMatchesProtected(base, matchers) {
+function shellGlobMatchesProtected(base, matchers, shellExpanded) {
   if (isAllStars(base)) return matchers.length > 0;
   // POSIX shell expansion never matches a leading "." with a "*" or "**"
   // pattern unless the pattern itself starts with ".". Dotfile-anchored
-  // protected patterns cannot be hit by "*"-prefixed globs, even though the
-  // purely lexical overlap check below would consider them overlapping.
-  const globMatchesDotNames = !base.startsWith("*");
+  // protected patterns therefore cannot be hit by shell-expanded "*"-prefixed
+  // globs, even though the purely lexical overlap check below would consider
+  // them overlapping. Quoted patterns are not expanded by the shell; they are
+  // interpreted by the receiving program instead, and program matchers such
+  // as find -name do match leading dots, so the conservative overlap check
+  // stays in force for them.
+  const globMatchesDotNames = !shellExpanded || !base.startsWith("*");
   for (const matcher of matchers) {
     if (!globMatchesDotNames && matcher.basename.startsWith(".")) continue;
     if (globsOverlap(matcher.basename, base)) return true;
@@ -268,7 +272,7 @@ function tokenSegments(text) {
     .filter((segment) => segment.length > 0);
 }
 
-function ruleForTokenText(value, policy) {
+function ruleForTokenText(value, policy, shellExpanded) {
   if (/^(?:https?|ftp):\/\//i.test(value)) return null;
   const text = decodePathText(value).replace(/\\/g, "/");
   if (policy.pathComponentRegex && policy.pathComponentRegex.test(text)) {
@@ -280,7 +284,7 @@ function ruleForTokenText(value, policy) {
       return PRIVACY_RULES.protectedFile;
     }
     const literal = segment.replace(/[*?{}[\]!$\\]/g, "");
-    if (hasMeta(segment) && literal.length > 0 && shellGlobMatchesProtected(segment, policy.fileMatchers)) {
+    if (hasMeta(segment) && literal.length > 0 && shellGlobMatchesProtected(segment, policy.fileMatchers, shellExpanded)) {
       failRule(PRIVACY_RULES.protectedFile, PROTECTED_FILE_GLOB_DETAIL);
     }
   }
@@ -832,11 +836,11 @@ function commandName(token) {
   return basename(token.replace(/\\/g, "/")).toLowerCase().replace(/\.exe$/, "");
 }
 
-function checkShellGlob(value, policy) {
+function checkShellGlob(value, policy, shellExpanded) {
   if (typeof value !== "string" || !hasMeta(value)) return;
   const normalized = decodePathText(value).replace(/\\/g, "/");
   const base = normalized.split("/").pop() ?? "";
-  if (base.length > 0 && shellGlobMatchesProtected(base, policy.fileMatchers)) {
+  if (base.length > 0 && shellGlobMatchesProtected(base, policy.fileMatchers, shellExpanded)) {
     failRule(PRIVACY_RULES.protectedFile, PROTECTED_FILE_GLOB_DETAIL);
   }
 }
@@ -1470,9 +1474,9 @@ function checkShellCommandText(command, cwd, root, depth = 0, policy) {
   for (const token of tokens) {
     if (token.type !== "word" || skipped.has(token)) continue;
     const value = gitPathspecs.get(token) ?? token.value;
-    const rule = ruleForTokenText(value, policy);
+    const rule = ruleForTokenText(value, policy, token.shellGlob);
     if (rule) fail(rule);
-    if (!(gitPathspecs.has(token) && !token.shellGlob)) checkShellGlob(value, policy);
+    if (!(gitPathspecs.has(token) && !token.shellGlob)) checkShellGlob(value, policy, token.shellGlob);
     const candidate = shellPathCandidate(value);
     const tokenCwd = tokenCwds.get(token) ?? cwd;
     if (candidate) assertSafePath(candidate, tokenCwd, 0, policy);
