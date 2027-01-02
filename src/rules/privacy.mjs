@@ -1459,7 +1459,7 @@ function shellPatternTokens(segments) {
     } else if (command === "fd") {
       parsed = parseGrepLike(args, {
         recursiveDefault: true,
-        valueFlags: new Set(["g", "t", "e", "E", "d", "x", "X", "c", "j", "S", "o"]),
+        valueFlags: new Set(["t", "e", "E", "d", "x", "X", "c", "j", "S", "o"]),
       });
     } else {
       continue;
