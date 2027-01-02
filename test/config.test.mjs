@@ -287,15 +287,17 @@ test("invalid top-level values fail closed without leaking values", () => {
     "/$schema",
     ["42"],
   );
+  // Unknown keys are reported at the nearest safe parent; the key name
+  // itself is arbitrary user input and must never appear in the message.
   assertConfigError(
     () => validateConfig({ version: 1, unknownGroup: "SECRET_UNKNOWN" }),
-    "/unknownGroup",
-    ["SECRET_UNKNOWN"],
+    "",
+    ["SECRET_UNKNOWN", "unknownGroup"],
   );
   assertConfigError(
     () => validateConfig({ version: 1, "bad/key": "SECRET_VALUE" }),
-    "/bad~1key",
-    ["SECRET_VALUE"],
+    "",
+    ["SECRET_VALUE", "bad/key", "bad~1key"],
   );
 });
 
@@ -307,7 +309,7 @@ test("sessions and shell validation rejects wrong types and values", () => {
     [{ sessions: { maxContinuations: 6 } }, "/sessions/maxContinuations", "6"],
     [{ sessions: { maxContinuations: 1.5 } }, "/sessions/maxContinuations", "1.5"],
     [{ sessions: { maxContinuations: "1" } }, "/sessions/maxContinuations", "1"],
-    [{ sessions: { extra: "SECRET_SESSION" } }, "/sessions/extra", "SECRET_SESSION"],
+    [{ sessions: { extra: "SECRET_SESSION" } }, "/sessions", "SECRET_SESSION"],
     [{ shell: "off" }, "/shell"],
     [{ shell: { enabled: 1 } }, "/shell/enabled"],
     [{ shell: { requireAbsoluteWorkdir: "true" } }, "/shell/requireAbsoluteWorkdir"],
@@ -323,7 +325,7 @@ test("sessions and shell validation rejects wrong types and values", () => {
     [{ shell: { forbid: "eval" } }, "/shell/forbid"],
     [{ shell: { forbid: ["SECRET_FORBID"] } }, "/shell/forbid/0", "SECRET_FORBID"],
     [{ shell: { forbid: [42] } }, "/shell/forbid/0", "42"],
-    [{ shell: { unknown: true } }, "/shell/unknown"],
+    [{ shell: { unknown: true } }, "/shell", "unknown"],
   ];
   for (const [config, pointer, forbidden] of cases) {
     assertConfigError(
@@ -356,9 +358,9 @@ test("commands validation rejects wrong types and malformed runner objects", () 
     [{ commands: { runner: { commands: [["task-gate", 7]] } } }, "/commands/runner/commands/0/1", "7"],
     [{ commands: { runner: { packageDirs: ["parcel", 7] } } }, "/commands/runner/packageDirs/1", "7"],
     [{ commands: { runner: { wrappedScripts: [""] } } }, "/commands/runner/wrappedScripts/0"],
-    [{ commands: { runner: { requiredFor: ["build"] } } }, "/commands/runner/requiredFor"],
-    [{ commands: { runner: { unknown: true } } }, "/commands/runner/unknown"],
-    [{ commands: { unknown: true } }, "/commands/unknown"],
+    [{ commands: { runner: { requiredFor: ["build"] } } }, "/commands/runner", "requiredFor"],
+    [{ commands: { runner: { unknown: true } } }, "/commands/runner", "unknown"],
+    [{ commands: { unknown: true } }, "/commands", "unknown"],
   ];
   for (const [config, pointer, forbidden] of cases) {
     assertConfigError(
@@ -386,16 +388,16 @@ test("privacy validation checks globs, origins and nested objects", () => {
     [{ privacy: { localHttp: { allowedOrigins: ["SECRET_ORIGIN"] } } }, "/privacy/localHttp/allowedOrigins/0", "SECRET_ORIGIN"],
     [{ privacy: { localHttp: { allowedOrigins: ["ftp://example.com"] } } }, "/privacy/localHttp/allowedOrigins/0", "ftp://example.com"],
     [{ privacy: { localHttp: { allowedOrigins: ["http://example.com/path"] } } }, "/privacy/localHttp/allowedOrigins/0", "example.com"],
-    [{ privacy: { localHttp: { unknown: true } } }, "/privacy/localHttp/unknown"],
+    [{ privacy: { localHttp: { unknown: true } } }, "/privacy/localHttp", "unknown"],
     [{ privacy: { secrets: null } }, "/privacy/secrets"],
     [{ privacy: { secrets: { enabled: "no" } } }, "/privacy/secrets/enabled"],
     [{ privacy: { secrets: { protectedFiles: ["[]"] } } }, "/privacy/secrets/protectedFiles/0"],
     [{ privacy: { secrets: { tokenPatterns: 1 } } }, "/privacy/secrets/tokenPatterns"],
-    [{ privacy: { secrets: { extra: true } } }, "/privacy/secrets/extra"],
+    [{ privacy: { secrets: { extra: true } } }, "/privacy/secrets", "extra"],
     [{ privacy: { promptLeak: false } }, "/privacy/promptLeak"],
     [{ privacy: { promptLeak: { enabled: "no" } } }, "/privacy/promptLeak/enabled"],
-    [{ privacy: { promptLeak: { extra: true } } }, "/privacy/promptLeak/extra"],
-    [{ privacy: { unknown: true } }, "/privacy/unknown"],
+    [{ privacy: { promptLeak: { extra: true } } }, "/privacy/promptLeak", "extra"],
+    [{ privacy: { unknown: true } }, "/privacy", "unknown"],
   ];
   for (const [config, pointer, forbidden] of cases) {
     assertConfigError(
@@ -427,8 +429,8 @@ test("models validation rejects malformed bindings and URLs", () => {
     [{ models: { enabled: true, bindings: [{ ...validBinding, baseUrl: "ftp://127.0.0.1/v1" }] } }, "/models/bindings/0/baseUrl", "ftp://"],
     [{ models: { enabled: true, bindings: [{ ...validBinding, baseUrl: "file:///tmp/model" }] } }, "/models/bindings/0/baseUrl", "file://"],
     [{ models: { enabled: true, bindings: [{ ...validBinding, baseUrl: "SECRET_URL" }] } }, "/models/bindings/0/baseUrl", "SECRET_URL"],
-    [{ models: { enabled: true, bindings: [{ ...validBinding, extra: true }] } }, "/models/bindings/0/extra"],
-    [{ models: { enabled: true, bindings: [validBinding], extra: true } }, "/models/extra"],
+    [{ models: { enabled: true, bindings: [{ ...validBinding, extra: true }] } }, "/models/bindings/0", "extra"],
+    [{ models: { enabled: true, bindings: [validBinding], extra: true } }, "/models", "extra"],
   ];
   for (const [config, pointer, forbidden] of cases) {
     assertConfigError(

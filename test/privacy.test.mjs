@@ -276,6 +276,9 @@ test("quoted Git pathspecs are not shell database globs", () => {
     'git -C . status --short -- "src/*"',
     "git --no-pager log HEAD -- 'docs/**' 'src/**'",
     "git ls-files -- 'src/**'",
+    // Every Git subcommand accepts quoted pathspecs after "--"; they are Git
+    // patterns, not shell globs (review F-01: unquoted ones stay blocked).
+    "git add -- 'docs/**'",
   ]) assert.equal(checkPrivacy("shell", { command }, root), undefined);
 });
 
@@ -306,7 +309,6 @@ test("Git pathspec handling preserves path, shell glob and redirect checks", () 
     "git log -- records.db",
     "git status -- *.db",
     "git diff --no-index -- 'docs/**' src",
-    "git add -- 'docs/**'",
     "git diff -- 'docs/**' > 'docs/**'",
     "git diff -- 'docs/**' < *.db",
     "git diff -- 'docs/**' && cat *.db",
@@ -902,18 +904,36 @@ test("wildcard overlap accounts for ? wildcards without overblocking harmless pa
 
 test("shell-expanded star globs cannot collide with dotfile-anchored protected patterns", () => {
   const secrets = makeConfig({ secrets: { protectedFiles: [".env", ".env.*", "*.pem", "*.key"] } });
-  // Unquoted, shell-expanded globs never match a leading "." in POSIX shells,
-  // so these cannot hit ".env"/".env.*" and must pass despite the lexical overlap.
+  // Unquoted globs in ordinary pathname positions are expanded by the shell,
+  // which never matches a leading ".", so these cannot hit ".env"/".env.*"
+  // and must pass despite the lexical overlap.
   assert.equal(checkPrivacy("shell", { command: "wc -l docs/*.md", workdir: root }, root, secrets), undefined);
-  assert.equal(checkPrivacy("shell", { command: "git log --oneline -- *.py", workdir: root }, root, secrets), undefined);
   assert.equal(checkPrivacy("shell", { command: "wc -l web/src/*.tsx", workdir: root }, root, secrets), undefined);
   assert.equal(checkPrivacy("shell", { command: "cat **.md", workdir: root }, root, secrets), undefined);
-  // Quoted patterns are interpreted by the receiving program, and program
-  // matchers such as find -name do match leading dots: keep the conservative
-  // overlap check for them (review regression: find -name with -exec cat).
+  assert.equal(checkPrivacy("shell", { command: "cat *.md", workdir: root }, root, secrets), undefined);
+  // Mixed quoting keeps the unquoted wildcard: the shell still expands the word.
+  assert.equal(checkPrivacy("shell", { command: 'wc -l *.m"d"', workdir: root }, root, secrets), undefined);
+  // Program-pattern positions keep the conservative overlap check regardless
+  // of quoting: the shell passes unmatched patterns through unchanged, and
+  // these program matchers match leading dots (verified against GNU
+  // findutils, GNU grep, GNU tar, and Git).
   rejects("shell", { command: "find src -name '*.md'", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
   rejects("shell", { command: "find src -name '*.md' -exec cat {} +", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: "find src -name *.md", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: "find src -name*.md", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: "find src -name \\*.md", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: "grep -r --include=*.md TODO src", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: "grep -r --include *.md TODO src", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: "rg -g *.md TODO src", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: "rg -g*.md TODO src", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: "tar -cf out.tar --exclude=*.md .", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: "git log --oneline -- *.py", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
   rejects("shell", { command: 'git log --oneline -- "*.py"', workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: "git checkout -- docs/*.md", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  // Quoted values in ordinary positions reach the program as literal text;
+  // stay conservative there as well.
+  rejects("shell", { command: 'wc -l "*.md"', workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
+  rejects("shell", { command: 'wc -l "*.m\"d\""', workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
   // Globs that can still hit protected patterns stay blocked.
   rejects("shell", { command: "cat *.pem", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);
   rejects("shell", { command: "cat *.key", workdir: root }, root, PRIVACY_RULES.protectedFile, secrets);

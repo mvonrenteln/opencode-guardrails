@@ -163,8 +163,9 @@ test("localAccess rejects missing, empty, malformed or unknown fields", () => {
       },
       "/localAccess/liveOrigins",
     ],
-    [{ ...VALID_LOCAL_ACCESS, enabled: true }, "/localAccess/enabled"],
-    [{ ...VALID_LOCAL_ACCESS, extra: true }, "/localAccess/extra"],
+    // Unknown localAccess keys are reported at /localAccess, never echoed.
+    [{ ...VALID_LOCAL_ACCESS, enabled: true }, "/localAccess"],
+    [{ ...VALID_LOCAL_ACCESS, extra: true }, "/localAccess"],
     [{ ...VALID_LOCAL_ACCESS, models: [] }, "/localAccess/models"],
     [{ ...VALID_LOCAL_ACCESS, models: "provider/model" }, "/localAccess/models"],
     [{ ...VALID_LOCAL_ACCESS, models: ["provider/model", ""] }, "/localAccess/models/1"],

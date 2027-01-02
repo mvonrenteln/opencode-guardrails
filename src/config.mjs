@@ -169,7 +169,10 @@ function expectObject(value, pointer) {
 
 function checkKeys(object, allowedKeys, pointer) {
   for (const key of Object.keys(object)) {
-    if (!allowedKeys.has(key)) fail(joinPointer(pointer, key));
+    // An unknown key is arbitrary user input: it may contain control
+    // characters or secret-like names, and error pointers end up in logs.
+    // Never echo the key; report the violation at the nearest safe parent.
+    if (!allowedKeys.has(key)) fail(pointer);
   }
 }
 

@@ -11,6 +11,7 @@ import { checkShell } from "./rules/shell.mjs";
 const PLUGIN_ID = "opencode-guardrails";
 const ROOT_MISSING_RULE = "GUARDRAILS_ROOT_MISSING";
 const JSON_POINTER_PATTERN = /^(?:\/(?:[^~]|~[01])*)*$/;
+const POINTER_COMPONENT_PATTERN = /^[\w$-]+$/;
 
 export const LOCAL_DIAGNOSIS_TOOL = "local_diagnosis";
 export const LOCAL_ACCESS_RULES = Object.freeze({
@@ -103,11 +104,26 @@ function resolveRoot(ctx) {
   return resolve(directory);
 }
 
+function sanitizeConfigPointer(pointer) {
+  if (pointer === "") return "";
+  const safe = [];
+  for (const component of pointer.split("/").slice(1)) {
+    if (!POINTER_COMPONENT_PATTERN.test(component)) break;
+    safe.push(component);
+  }
+  return safe.length === 0 ? "" : `/${safe.join("/")}`;
+}
+
 function normalizeConfigError(error) {
   const message = error?.message;
   if (typeof message === "string" && message.startsWith(CONFIG_ERROR_PREFIX)) {
-    const pointer = message.slice(CONFIG_ERROR_PREFIX.length);
-    if (pointer === "" || JSON_POINTER_PATTERN.test(pointer)) {
+    const rawPointer = message.slice(CONFIG_ERROR_PREFIX.length);
+    if (rawPointer === "" || JSON_POINTER_PATTERN.test(rawPointer)) {
+      // Defense in depth: only known schema components and array indices may
+      // reach the warning text. Anything else truncates at the nearest safe
+      // parent, so arbitrary configuration keys or control characters can
+      // never be echoed into logs.
+      const pointer = sanitizeConfigPointer(rawPointer);
       return new Error(
         pointer
           ? `${CONFIG_ERROR_PREFIX}${pointer}: invalid value`
@@ -161,6 +177,7 @@ const plugin = {
     } catch (error) {
       configError = normalizeConfigError(error);
     }
+    const usingFallback = configError !== null;
 
     if (configError !== null) {
       // A broken configuration must not block the very tools needed to
@@ -187,12 +204,13 @@ const plugin = {
             checkLocalDiagnosis(event, root, config);
             return;
           }
-          if (config.localAccess) {
-            // Native browser tools are never exposed with localAccess: the
-            // privileged adapter stays private to local_diagnosis. There is
-            // no native raw specialist session either, so specialist tool
-            // use and delegation to a specialist are denied outright; the
-            // only route to a specialist role is local_diagnosis above.
+          // With localAccess the privileged adapter stays private to
+          // local_diagnosis, so native browser tools and specialist delegation
+          // are denied outright; the only route to a specialist role is
+          // local_diagnosis above. While the built-in fallback is enforced the
+          // project's localAccess is unknown: apply the same restrictions
+          // conservatively instead of silently dropping them.
+          if (usingFallback || config.localAccess) {
             checkBrowser(event);
             const specialistCaller = isSpecialistAgent(event.agent);
             const specialistDelegation =
